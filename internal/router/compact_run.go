@@ -49,6 +49,7 @@ type compactState struct {
 	// the cause instead of guessing.
 	marks, nextMarks, pendingMarks []string
 	seen                           time.Time
+	polled                         time.Time
 	// Memory only, for the prompt notice hook: lines not yet shown, whether
 	// the waiting summary has been announced, and the context before the
 	// latest swap until a response reports the context after it.

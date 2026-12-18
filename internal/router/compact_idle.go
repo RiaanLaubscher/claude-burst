@@ -147,6 +147,7 @@ func (s *Server) WatchIdleSessions(ctx context.Context) {
 			now := time.Now()
 			s.compactIdle(now)
 			s.forgetFirstMessages(now)
+			s.forgetSmallSessions(now)
 		}
 	}
 }
@@ -160,6 +161,29 @@ func (s *Server) forgetFirstMessages(now time.Time) {
 	for _, st := range s.compaction.sessions {
 		if st.firstRaw != nil && now.Sub(st.seen.Round(0)) >= firstRawTTL {
 			st.firstRaw = nil
+		}
+	}
+}
+
+const smallIdleTTL = time.Hour
+
+func (st *compactState) smallAndIdle(now time.Time, floor int64) bool {
+	if st.lastContext >= floor || !st.startedAt.IsZero() {
+		return false
+	}
+	if st.summary != "" || st.next != "" || st.pending || st.hand != nil || len(st.notices) > 0 {
+		return false
+	}
+	return now.Sub(st.seen.Round(0)) >= smallIdleTTL && now.Sub(st.polled.Round(0)) >= smallIdleTTL
+}
+
+func (s *Server) forgetSmallSessions(now time.Time) {
+	now = now.Round(0)
+	s.compaction.mu.Lock()
+	defer s.compaction.mu.Unlock()
+	for key, st := range s.compaction.sessions {
+		if st.smallAndIdle(now, s.compaction.cfg.FloorTokens) {
+			delete(s.compaction.sessions, key)
 		}
 	}
 }

@@ -1653,6 +1653,65 @@ func TestAnIdleSessionsFirstMessageIsNotKept(t *testing.T) {
 	}
 }
 
+func TestASmallIdleSessionIsForgotten(t *testing.T) {
+	const small, floor = 20_000, 100_000
+	for name, tc := range map[string]struct {
+		idle    time.Duration
+		context int64
+		set     func(*compactState)
+		polled  bool
+		kept    bool
+	}{
+		"small and idle past the ttl":       {idle: smallIdleTTL + time.Minute, context: small},
+		"never measured and idle":           {idle: smallIdleTTL + time.Minute},
+		"idle just under the ttl":           {idle: smallIdleTTL - time.Minute, context: small, kept: true},
+		"large enough to compact":           {idle: smallIdleTTL + time.Minute, context: floor, kept: true},
+		"open in a window that asks for it": {idle: smallIdleTTL + time.Minute, context: small, polled: true, kept: true},
+		"holds a summary":                   {idle: smallIdleTTL + time.Minute, context: small, set: func(st *compactState) { st.summary = "x" }, kept: true},
+		"holds a waiting summary":           {idle: smallIdleTTL + time.Minute, context: small, set: func(st *compactState) { st.next = "x" }, kept: true},
+		"has a summary being written":       {idle: smallIdleTTL + time.Minute, context: small, set: func(st *compactState) { st.pending = true }, kept: true},
+		"was compacted before":              {idle: smallIdleTTL + time.Minute, context: small, set: func(st *compactState) { st.startedAt = time.Now() }, kept: true},
+		"holds a handoff":                   {idle: smallIdleTTL + time.Minute, context: small, set: func(st *compactState) { st.hand = &Handoff{} }, kept: true},
+		"holds a notice nobody has seen":    {idle: smallIdleTTL + time.Minute, context: small, set: func(st *compactState) { st.notices = []string{"x"} }, kept: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := compactServer(t, &fakeAnthropic{context: 50_000}, config.CompactionConfig{Enabled: true, CompactAtTokens: 400_000, FloorTokens: floor, WarnAtPercent: 75, WindowMinutes: 60})
+			now := time.Now()
+			s.compaction.mu.Lock()
+			st := s.compaction.state("S|claude-haiku-5-5|a")
+			st.seen, st.lastContext = now.Add(-tc.idle), tc.context
+			if tc.set != nil {
+				tc.set(st)
+			}
+			s.compaction.mu.Unlock()
+			if tc.polled {
+				s.SessionConversations("S")
+			}
+			s.forgetSmallSessions(now)
+			s.compaction.mu.Lock()
+			defer s.compaction.mu.Unlock()
+			if got := s.compaction.sessions["S|claude-haiku-5-5|a"] != nil; got != tc.kept {
+				t.Errorf("kept = %v, want %v", got, tc.kept)
+			}
+		})
+	}
+}
+
+func TestAForgottenSessionIsMeasuredAgainAtItsNextRequest(t *testing.T) {
+	s := compactServer(t, &fakeAnthropic{context: 50_000}, config.CompactionConfig{Enabled: true, CompactAtTokens: 400_000, WarnAtPercent: 75, WindowMinutes: 60})
+	send(t, s, "S", msgs(t, session)[:5])
+	before := s.CompactionSessions()
+	s.forgetSmallSessions(time.Now().Add(smallIdleTTL + time.Minute))
+	if rows := s.CompactionSessions(); len(rows) != 0 {
+		t.Fatalf("%d rows after an idle hour, want 0", len(rows))
+	}
+	send(t, s, "S", msgs(t, session)[:5])
+	after := s.CompactionSessions()
+	if len(before) != 1 || len(after) != 1 || after[0].Context != before[0].Context {
+		t.Errorf("rows after coming back = %+v, want the one there was: %+v", after, before)
+	}
+}
+
 // A summary saved before first messages could change has a hash of the
 // whole prefix. It still applies, and moves to the new hash at the first
 // request it fits.

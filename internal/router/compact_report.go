@@ -318,7 +318,13 @@ func (s *Server) compactionRows(prefix string) []CompactionSession {
 	defer s.compaction.mu.Unlock()
 	var out []CompactionSession
 	for k, st := range s.compaction.sessions {
-		if !strings.HasPrefix(k, prefix) || st.lastContext == 0 && st.summary == "" && !st.pending {
+		if !strings.HasPrefix(k, prefix) {
+			continue
+		}
+		if prefix != "" {
+			st.polled = time.Now()
+		}
+		if st.lastContext == 0 && st.summary == "" && !st.pending {
 			continue
 		}
 		sid, model, _ := strings.Cut(k, "|")
