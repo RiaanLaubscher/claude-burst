@@ -1683,6 +1683,7 @@ func TestASmallIdleSessionIsForgotten(t *testing.T) {
 			if tc.set != nil {
 				tc.set(st)
 			}
+			s.compaction.smallChecked = now.Add(-time.Minute)
 			s.compaction.mu.Unlock()
 			if tc.polled {
 				s.SessionConversations("S")
@@ -1697,11 +1698,69 @@ func TestASmallIdleSessionIsForgotten(t *testing.T) {
 	}
 }
 
+func TestASessionIsForgottenWholeOrNotAtAll(t *testing.T) {
+	s := compactServer(t, &fakeAnthropic{context: 50_000}, config.CompactionConfig{Enabled: true, CompactAtTokens: 400_000, WarnAtPercent: 75, WindowMinutes: 60})
+	now := time.Now()
+	s.compaction.mu.Lock()
+	left := s.compaction.state("S|claude-opus-5-5|left-behind")
+	left.seen, left.startedAt, left.lastContext = now.Add(-5*time.Hour), now.Add(-5*time.Hour), 343_000
+	left.summary, left.p0, left.swapAt = "x", 4, 5
+	left.hand = &Handoff{Of: handoffOf("x", 4), Messages: 4}
+	current := s.compaction.state("S|claude-opus-5-5|current")
+	current.seen, current.lastContext = now.Add(-2*time.Hour), 95_000
+	for _, conv := range []string{"a", "b"} {
+		st := s.compaction.state("small|claude-haiku-5-5|" + conv)
+		st.seen, st.lastContext = now.Add(-2*time.Hour), 20_000
+	}
+	s.compaction.smallChecked = now.Add(-time.Minute)
+	s.compaction.mu.Unlock()
+
+	s.forgetSmallSessions(now)
+
+	rows := s.CompactionSessions()
+	if main := MainConversation(rows, "S"); main == nil || main.Context != 95_000 {
+		t.Errorf("the session's conversation in use = %+v, want the current one, at 95000", main)
+	}
+	if main := MainConversation(rows, "small"); main != nil {
+		t.Errorf("a session whose conversations are all small and idle is still on record: %+v", main)
+	}
+	s.compaction.mu.Lock()
+	defer s.compaction.mu.Unlock()
+	if _, files := s.compaction.handoffFiles(); len(files) != 0 {
+		t.Errorf("%d hand-offs offered, want none: the session went on from that conversation", len(files))
+	}
+}
+
+func TestAnOpenWindowKeepsItsSessionWhenTheMacWakes(t *testing.T) {
+	for name, open := range map[string]bool{"window open": true, "window closed": false} {
+		t.Run(name, func(t *testing.T) {
+			s := compactServer(t, &fakeAnthropic{context: 50_000}, config.CompactionConfig{Enabled: true, CompactAtTokens: 400_000, WarnAtPercent: 75, WindowMinutes: 60})
+			now := time.Now()
+			slept := now.Add(-8 * time.Hour)
+			s.compaction.mu.Lock()
+			st := s.compaction.state("S|claude-opus-5-5|a")
+			st.seen, st.polled, st.lastContext = slept, slept, 50_000
+			s.compaction.smallChecked = slept
+			s.compaction.mu.Unlock()
+			s.forgetSmallSessions(now)
+			if open {
+				s.SessionConversations("S")
+			}
+			s.forgetSmallSessions(now.Add(time.Minute))
+			if got := len(s.CompactionSessions()) == 1; got != open {
+				t.Errorf("session kept = %v, want %v", got, open)
+			}
+		})
+	}
+}
+
 func TestAForgottenSessionIsMeasuredAgainAtItsNextRequest(t *testing.T) {
 	s := compactServer(t, &fakeAnthropic{context: 50_000}, config.CompactionConfig{Enabled: true, CompactAtTokens: 400_000, WarnAtPercent: 75, WindowMinutes: 60})
 	send(t, s, "S", msgs(t, session)[:5])
 	before := s.CompactionSessions()
-	s.forgetSmallSessions(time.Now().Add(smallIdleTTL + time.Minute))
+	later := time.Now().Add(smallIdleTTL + time.Minute)
+	s.forgetSmallSessions(later)
+	s.forgetSmallSessions(later.Add(time.Minute))
 	if rows := s.CompactionSessions(); len(rows) != 0 {
 		t.Fatalf("%d rows after an idle hour, want 0", len(rows))
 	}

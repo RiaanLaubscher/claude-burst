@@ -77,7 +77,8 @@ type compactor struct {
 	// until the settings are saved again (SetCompaction). One rejection is
 	// taken as the API's answer: retrying each turn would cost a wasted
 	// round trip every time to learn the same thing.
-	midTurnOff bool
+	midTurnOff   bool
+	smallChecked time.Time
 }
 
 func newCompactor(c config.CompactionConfig, path string, logger *log.Logger) *compactor {
