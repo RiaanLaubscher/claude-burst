@@ -283,10 +283,21 @@ type CompactionSession struct {
 
 // CompactionSessions lists tracked sessions, largest context first.
 func (s *Server) CompactionSessions() []CompactionSession {
+	return s.compactionRows("")
+}
+
+func (s *Server) SessionConversations(sid string) []CompactionSession {
+	return s.compactionRows(sid + "|")
+}
+
+func (s *Server) compactionRows(prefix string) []CompactionSession {
 	// Repositories first, outside the lock: a first lookup reads a transcript.
 	s.compaction.mu.Lock()
 	sids := map[string]bool{}
 	for k := range s.compaction.sessions {
+		if !strings.HasPrefix(k, prefix) {
+			continue
+		}
 		sid, _, _ := strings.Cut(k, "|")
 		sids[sid] = true
 	}
@@ -307,7 +318,7 @@ func (s *Server) CompactionSessions() []CompactionSession {
 	defer s.compaction.mu.Unlock()
 	var out []CompactionSession
 	for k, st := range s.compaction.sessions {
-		if st.lastContext == 0 && st.summary == "" && !st.pending {
+		if !strings.HasPrefix(k, prefix) || st.lastContext == 0 && st.summary == "" && !st.pending {
 			continue
 		}
 		sid, model, _ := strings.Cut(k, "|")

@@ -59,7 +59,7 @@ func (s *Server) handleMod(w http.ResponseWriter, r *http.Request) {
 		resp.TodayUSD, resp.TodayRequests = today.APIEquivalentUSD, today.Requests
 	}
 	if sid != "" {
-		resp.Session = router.MainConversation(s.gateway.CompactionSessions(), sid)
+		resp.Session = router.MainConversation(s.gateway.SessionConversations(sid), sid)
 	}
 	if p := notice.Default(); p != nil {
 		evs, _ := notice.Read(p.Path())

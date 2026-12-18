@@ -286,7 +286,7 @@ func (s *Server) InspectContext(sid string) *ContextReport {
 	rep := &ContextReport{Session: sid, Repo: name, RepoRoot: root, Model: c.model, At: c.at, Since: c.since}
 	// The conversation in use, not the session's largest on record: after a
 	// compaction the largest is the one the summary replaced.
-	if main := MainConversation(s.CompactionSessions(), sid); main != nil {
+	if main := MainConversation(s.SessionConversations(sid), sid); main != nil {
 		rep.Context = main.Context
 	}
 	if len(c.body) == 0 {
