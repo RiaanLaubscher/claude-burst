@@ -2,6 +2,8 @@ package admin
 
 import (
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -51,5 +53,59 @@ func TestCachedScanAtLeastKeepsQuickAnswers(t *testing.T) {
 	cachedScanAtLeast(t.Name()+"fail", time.Minute, failing)
 	if f != 2 {
 		t.Fatalf("a failed pass is not kept: %d runs", f)
+	}
+}
+
+func TestCachedScanRunsOnceForCallersAtTheSameTime(t *testing.T) {
+	var runs atomic.Int64
+	started, finish := make(chan struct{}), make(chan struct{})
+	run := func() (int64, error) {
+		n := runs.Add(1)
+		if n == 1 {
+			close(started)
+		}
+		<-finish
+		return n, nil
+	}
+	var wg sync.WaitGroup
+	ask := func() {
+		if v, err := cachedScan(t.Name(), run); v != 1 || err != nil {
+			t.Errorf("cachedScan = %d, %v, want 1 and no error", v, err)
+		}
+	}
+	wg.Go(ask)
+	<-started
+	for range 20 {
+		wg.Go(ask)
+	}
+	time.Sleep(scanSlow + 10*time.Millisecond)
+	close(finish)
+	wg.Wait()
+	if n := runs.Load(); n != 1 {
+		t.Errorf("%d passes for 21 callers at the same time, want 1", n)
+	}
+}
+
+func TestCachedScanAfterAPanicRunsAgain(t *testing.T) {
+	started, finish := make(chan struct{}), make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		defer func() { recover() }()
+		cachedScan(t.Name(), func() (int, error) { close(started); <-finish; panic("x") })
+	})
+	<-started
+	waited := make(chan error, 1)
+	wg.Go(func() {
+		_, err := cachedScan(t.Name(), func() (int, error) { return 0, nil })
+		waited <- err
+	})
+	time.Sleep(10 * time.Millisecond)
+	close(finish)
+	wg.Wait()
+	if err := <-waited; !errors.Is(err, errScanStopped) {
+		t.Errorf("a caller waiting on a pass that panicked got %v, want %v", err, errScanStopped)
+	}
+	if v, err := cachedScan(t.Name(), func() (int, error) { return 7, nil }); v != 7 || err != nil {
+		t.Errorf("the next pass = %d, %v, want 7 and no error", v, err)
 	}
 }

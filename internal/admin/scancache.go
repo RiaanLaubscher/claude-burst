@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"errors"
 	"sync"
 	"time"
 )
@@ -16,16 +17,25 @@ const (
 	scanKeepMax = time.Minute
 )
 
+var errScanStopped = errors.New("the pass stopped before it had an answer")
+
 type scanEntry struct {
 	at   time.Time
 	keep time.Duration
 	v    any
 }
 
+type scanRun struct {
+	done chan struct{}
+	v    any
+	err  error
+}
+
 var scans = struct {
 	sync.Mutex
-	m map[string]scanEntry
-}{m: map[string]scanEntry{}}
+	m       map[string]scanEntry
+	running map[string]*scanRun
+}{m: map[string]scanEntry{}, running: map[string]*scanRun{}}
 
 // cachedScan returns run's answer for key, from the last call when that was
 // slow and is recent enough. A failed run is not kept.
@@ -47,10 +57,25 @@ func cachedScanAtLeast[T any](key string, min time.Duration, run func() (T, erro
 		scans.Unlock()
 		return e.v.(T), nil
 	}
+	if r, ok := scans.running[key]; ok {
+		scans.Unlock()
+		<-r.done
+		v, _ := r.v.(T)
+		return v, r.err
+	}
+	r := &scanRun{done: make(chan struct{}), err: errScanStopped}
+	scans.running[key] = r
 	scans.Unlock()
+	defer func() {
+		scans.Lock()
+		delete(scans.running, key)
+		scans.Unlock()
+		close(r.done)
+	}()
 	start := time.Now()
 	v, err := run()
 	took := time.Since(start)
+	r.v, r.err = v, err
 	if err != nil {
 		return v, err
 	}

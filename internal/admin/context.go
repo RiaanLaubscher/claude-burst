@@ -88,7 +88,9 @@ func (s *Server) contextInfo(cfg config.Config) contextInfo {
 	}
 	ci.USDNotSpent = float64(ci.TokensNotSent) / 1_000_000 * cfg.Pricing[cfg.Secondary.Model].InputPerMTok
 	ci.Compaction = cfg.PrimaryCompaction
-	ci.Sessions = s.gateway.CompactionSessions()
+	ci.Sessions, _ = cachedScan(fmt.Sprintf("sessions|%p", s.gateway), func() ([]router.CompactionSession, error) {
+		return s.gateway.CompactionSessions(), nil
+	})
 	ci.PromptNotice = promptNoticeState()
 	ci.MidTurnOff = s.gateway.MidTurnOff()
 	ci.CompactionStats, _ = cachedScanAtLeast("compaction|"+s.metricsPath, keepContext, func() (metrics.CompactionStats, error) {
