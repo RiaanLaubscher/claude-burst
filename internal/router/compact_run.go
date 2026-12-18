@@ -557,7 +557,7 @@ func (s *Server) applyCompaction(in *http.Request, body []byte) ([]byte, *http.R
 	quietStart := false
 	if key != asSent && now.Sub(st.firstLogged) >= time.Minute {
 		st.firstLogged = now
-		what := "what changed is unknown (nothing to compare it with since the restart)"
+		what := "what changed is unknown (nothing to compare it with: the gateway restarted, or the session was idle for over an hour)"
 		if st.firstRaw != nil {
 			what = firstMessageChange(st.firstRaw, msgs[0])
 		}
