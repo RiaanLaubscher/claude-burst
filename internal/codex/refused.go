@@ -9,6 +9,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/andrewbakercloudscale/claude-burst/internal/metrics"
@@ -70,13 +71,15 @@ func (g *Gateway) listRefused(status int, what string) {
 // is sorted before Go's server sees it, so the server's own header timeout
 // never started, and each connection opened and left silent held a
 // goroutine and a file descriptor for as long as its client liked.
-var sortWait = 30 * time.Second
+var sortWait atomic.Int64
+
+func init() { sortWait.Store(int64(30 * time.Second)) }
 
 // Serve answers Codex on ln until it closes. Each connection is sorted by
 // its first bytes: HTTP goes to the server, anything else is forwarded to
 // ChatGPT as it came (tunnel.go).
 func (g *Gateway) Serve(ln net.Listener) error {
-	srv := &http.Server{Handler: g, ReadHeaderTimeout: sortWait}
+	srv := &http.Server{Handler: g, ReadHeaderTimeout: time.Duration(sortWait.Load())}
 	allowH2C(srv)
 	sorted := &sortedListener{Listener: ln, conns: make(chan net.Conn), done: make(chan struct{})}
 	go func() {
@@ -150,7 +153,7 @@ func (l *sortedListener) Close() error {
 // not finished its headers. What did arrive is sorted as it stands.
 func (g *Gateway) sort(c net.Conn, l *sortedListener) {
 	first := make([]byte, 0, headBytes)
-	_ = c.SetReadDeadline(time.Now().Add(sortWait))
+	_ = c.SetReadDeadline(time.Now().Add(time.Duration(sortWait.Load())))
 	for {
 		n, err := c.Read(first[len(first):cap(first)])
 		first = first[:len(first)+n]

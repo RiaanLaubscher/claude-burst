@@ -219,9 +219,9 @@ func TestAPanicInTheAcceptLoopDoesNotStopThePort(t *testing.T) {
 // A connection opened and left silent is hung up on after sortWait, and
 // one that is only slow to start is still served.
 func TestASilentConnectionIsNotHeldForEver(t *testing.T) {
-	old := sortWait
-	sortWait = 300 * time.Millisecond
-	t.Cleanup(func() { sortWait = old })
+	old := sortWait.Load()
+	sortWait.Store(int64(300 * time.Millisecond))
+	t.Cleanup(func() { sortWait.Store(old) })
 	_, addr, _ := servedGateway(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") }))
 
 	silent, err := net.Dial("tcp", addr)
