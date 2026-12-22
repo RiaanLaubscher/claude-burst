@@ -877,10 +877,13 @@ func Default() Config {
 		// pricing note in README. Anyone billing against Bedrock should
 		// verify these against the AWS price list.
 		Pricing: map[string]ModelPrice{
-			// Fable 5.1, Opus 5.5 and Sonnet 5.5 cache reads are listed prices
-			// ($0.25, $0.20 and $0.10/MTok), under the 0.1x-of-input default
+			// Fable 5.2 and 5.1, Opus 5.6 and 5.5 and Sonnet 5.6 and 5.5 cache
+			// reads are listed prices ($0.20, $0.25, $0.20 and $0.10/MTok), under the 0.1x-of-input default
 			// CacheRates uses. Haiku 5.5 is priced by prompt length: these
 			// rates up to 100,000 tokens, five times them over that.
+			"claude-fable-5-2":                                {InputPerMTok: 8, OutputPerMTok: 40, CacheReadPerMTok: 0.20},
+			"claude-opus-5-6":                                 {InputPerMTok: 4, OutputPerMTok: 20, CacheReadPerMTok: 0.20},
+			"claude-sonnet-5-6":                               {InputPerMTok: 2, OutputPerMTok: 10, CacheReadPerMTok: 0.10},
 			"claude-fable-5-1":                                {InputPerMTok: 10, OutputPerMTok: 50, CacheReadPerMTok: 0.25},
 			"claude-opus-5-5":                                 {InputPerMTok: 4, OutputPerMTok: 20, CacheReadPerMTok: 0.20},
 			"claude-sonnet-5-5":                               {InputPerMTok: 2, OutputPerMTok: 10, CacheReadPerMTok: 0.10},
