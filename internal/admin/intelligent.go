@@ -68,9 +68,13 @@ func (s *Server) learnCompaction(cfg config.Config, now time.Time) autocompact.S
 			}
 		}
 	}
+	outcomesSince := since
+	if oldest := metrics.Oldest(s.metricsPath, since); oldest.After(since) {
+		outcomesSince = oldest
+	}
 	st := autocompact.Learn(s.learned, autocompact.Inputs{
 		Runs: runs, Failed: failed, Measured: measured,
-		Outcomes:  autocompact.ReadOutcomes(s.gateway.CompactionOutcomesPath(), since),
+		Outcomes:  autocompact.ReadOutcomes(s.gateway.CompactionOutcomesPath(), outcomesSince),
 		Resolve:   s.repos.resolve,
 		ReadPrice: metrics.CacheReadPrice,
 		Now:       now,

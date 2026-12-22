@@ -663,6 +663,15 @@ func historyFiles(path string, start time.Time) []string {
 	return append(files, path)
 }
 
+func Oldest(path string, since time.Time) time.Time {
+	for _, f := range historyFiles(path, since) {
+		if v, err := heldEvents(f); err == nil && v.len() > 0 {
+			return v.at(0).Time
+		}
+	}
+	return time.Time{}
+}
+
 // Scan calls fn with every event at or after start, oldest first, across
 // the rotated files too. It returns the oldest event read, before start or
 // not, which is what says whether the window is covered, and how many files

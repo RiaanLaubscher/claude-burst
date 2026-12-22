@@ -245,15 +245,24 @@ func (r *Resolver) repoOf(dir string) (name, root string) {
 
 // worktreeOwner is the repository a Claude Code worktree belongs to:
 // <repo>/.claude/worktrees/<name> is where both Claude Desktop and the CLI
-// put them.
+// put them, and <repo>/.claude/.worktrees/<name> where some tools do.
 func worktreeOwner(d string) (string, bool) {
 	sep := string(filepath.Separator)
-	mark := sep + ".claude" + sep + "worktrees" + sep
-	i := strings.LastIndex(d, mark)
-	if i <= 0 || strings.Contains(d[i+len(mark):], sep) || d[i+len(mark):] == "" {
-		return "", false
+	for _, folder := range []string{"worktrees", ".worktrees"} {
+		repo, name, found := cutLast(d, sep+".claude"+sep+folder+sep)
+		if found && repo != "" && name != "" && !strings.Contains(name, sep) {
+			return repo, true
+		}
 	}
-	return d[:i], true
+	return "", false
+}
+
+func cutLast(s, sep string) (before, after string, found bool) {
+	i := strings.LastIndex(s, sep)
+	if i < 0 {
+		return s, "", false
+	}
+	return s[:i], s[i+len(sep):], true
 }
 
 // RepoOf names the repository holding the folder dir, as Resolve does for

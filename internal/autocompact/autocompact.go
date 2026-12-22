@@ -549,12 +549,12 @@ func Learn(st State, in Inputs, b Bounds, step bool) State {
 		low := max(b.Floor, r.AfterTokens*3/2)
 		// best is the size before the bounds are applied to it, and saving
 		// what the replay says it saves over the fixed Compact at.
-		var best int64
+		var best, unraised int64
 		saving := -1.0
 		switch {
 		case measured:
 			m := in.Measured[root]
-			best = latest.At
+			best, unraised = latest.At, latest.At
 			if z, ok := sizeOf(m.Sizes, b.Ceiling); ok {
 				saving = z.USD - latest.USD
 			} else if m.Fixed.USD > 0 {
@@ -596,15 +596,18 @@ func Learn(st State, in Inputs, b Bounds, step bool) State {
 			if b.BufferPercent > 0 {
 				r.Reason += fmt.Sprintf(", plus the %d%% buffer: %dk", b.BufferPercent, best/1000)
 			}
+			unraised = best
 		}
 		target := min(max(best, low), b.Ceiling)
 		if gap := float64(target - r.AfterTokens); gap > 0 && a.price > 0 && n > 0 {
 			r.PaybackTurn = int(math.Ceil((a.price*float64(target) + extraUSD) / (a.price * gap)))
 		}
 		if c := a.fails.Streak; c >= lossStreak {
-			raised := min(max(best, low)*int64(100+lossRaisePercent)/100, b.Ceiling)
-			r.Reason += fmt.Sprintf(", plus %d%% because the last %d compactions lost money: %dk", lossRaisePercent, c, raised/1000)
-			target = raised
+			raised := min(max(unraised, low)*int64(100+lossRaisePercent)/100, b.Ceiling)
+			if roundTo(raised) > target {
+				r.Reason += fmt.Sprintf(", plus %d%% because the last %d compactions lost money: %dk", lossRaisePercent, c, raised/1000)
+				target = raised
+			}
 		}
 		switch {
 		// With a replay, losses send it back only when they cost more than

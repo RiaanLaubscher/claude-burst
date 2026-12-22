@@ -528,3 +528,23 @@ func TestASizeStaysWhileTheReplayCannotTellItFromTheCheapest(t *testing.T) {
 		t.Fatalf("threshold %d, want 175k: a 60%% error is capped at %v", r.Threshold, maxReplayError)
 	}
 }
+
+func TestALossStreakRaisesAReplayedSizeOnceAndThenItHolds(t *testing.T) {
+	b := Bounds{Floor: 100_000, Ceiling: 500_000, Start: 300_000}
+	lost := swapped("a1", 400_000, 70_000, 0.40, 2, 2_000)
+	later := lost
+	later.At, later.Last = lost.At.Add(time.Hour), lost.Last.Add(time.Hour)
+	in := inputs(lost, later)
+	m := replay(1000, 140, map[int64]float64{225: 100, 250: 104, 275: 106, 300: 109})
+	m.Track = &metrics.StrategyTrack{Planned: metrics.StrategyCost{USD: 100}}
+	m.Track.Requests, m.Track.Actual.USD = 1000, 107
+	in.Measured = map[string]metrics.StrategyRepo{"/src/repo-a": m}
+
+	st := State{Repos: map[string]*Repo{"/src/repo-a": {Root: "/src/repo-a", Threshold: 250_000}}}
+	for look := range 6 {
+		st = Learn(st, in, b, true)
+		if r := st.Repos["/src/repo-a"]; r.Threshold != 275_000 {
+			t.Fatalf("look %d on the same input: %d, want 275k and no further move (%s)", look, r.Threshold, r.Reason)
+		}
+	}
+}
