@@ -325,7 +325,7 @@ func (s *Server) writeMetric(in *http.Request, slot, route, model, requestedMode
 	s.alertOutcome(slot, status)
 	traceHop(in.Context(), TraceHop{Slot: slot, Route: route, Model: model, RequestedModel: requestedModel,
 		Status: status, DurationMS: time.Since(start).Milliseconds(), Note: note, Destination: destination})
-	err := s.metrics.Write(metrics.Event{
+	event := metrics.Event{
 		Time: time.Now(), RequestID: rid, SessionID: in.Header.Get("x-claude-code-session-id"), AgentID: in.Header.Get("x-claude-code-agent-id"),
 		Slot: slot, Route: route, Model: model, RequestedModel: requestedModel, HTTPStatus: status, DurationMS: time.Since(start).Milliseconds(),
 		InputTokens: tok.input, OutputTokens: tok.output, CacheReadTokens: tok.cacheRead, CacheWriteTokens: tok.cacheWrite, CacheWrite1hTokens: tok.cacheWrite1h,
@@ -335,8 +335,12 @@ func (s *Server) writeMetric(in *http.Request, slot, route, model, requestedMode
 		CompactedMessages: int64(compactInfoFrom(in.Context()).removedMsgs), CompactedBytes: compactInfoFrom(in.Context()).removedBytes,
 		APIEquivalentUSD: equiv, LimitClaim: claim, ResetAt: reset, Note: note, Destination: destination,
 		PricingUnknown: unpriced, Client: desktop.ClientOf(in.Header.Get("User-Agent")),
-	})
-	if err != nil {
+	}
+	history := s.traffic
+	if metrics.IsModelRequest(event) || strings.HasSuffix(in.URL.Path, "/messages") {
+		history = s.metrics
+	}
+	if err := history.Write(event); err != nil {
 		// The request has already been served to Claude Code by this point;
 		// a metrics-write failure (e.g. disk full, permissions) must never
 		// take the gateway down. Log it loudly so it's diagnosable, and move on.

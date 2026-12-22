@@ -154,6 +154,7 @@ func New(cfg config.Config, statePath, metricsPath string, logger *log.Logger) (
 		// metered-failures failover strategy.
 		passthroughClient: &http.Client{Timeout: 0, Transport: newTransport(0), CheckRedirect: neverFollow},
 		metrics:           metrics.New(metricsPath),
+		traffic:           metrics.New(metrics.TrafficPath(metricsPath)),
 		statePath:         statePath,
 		logger:            logger,
 		resolver:          resolver,

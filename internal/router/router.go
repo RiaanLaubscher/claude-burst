@@ -97,6 +97,7 @@ type Server struct {
 	// with no ResponseHeaderTimeout, for long-polling control-plane requests.
 	passthroughClient *http.Client
 	metrics           *metrics.Writer
+	traffic           *metrics.Writer
 	statePath         string
 	state             State
 	mu                sync.RWMutex

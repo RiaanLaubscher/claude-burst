@@ -248,108 +248,116 @@ func Usage(path string, f UsageFilter, repoOf func(session string) string) (Usag
 	var earliest time.Time
 	t := &r.Totals
 
-	for _, file := range historyFiles(path, f.From) {
-		r.Files++
-		err := scanEvents(file, func(e Event) {
-			if earliest.IsZero() || e.Time.Before(earliest) {
-				earliest = e.Time
+	count := func(e Event) {
+		if earliest.IsZero() || e.Time.Before(earliest) {
+			earliest = e.Time
+		}
+		if e.Time.Before(f.From) || e.Time.After(f.To) {
+			return
+		}
+		prov, repo, res := providerOf(e), repoFor(e.SessionID), ResultOf(e)
+		if e.Model != "" {
+			opts["model"][e.Model] = struct{}{}
+		}
+		if prov != "" {
+			opts["provider"][prov] = struct{}{}
+		}
+		if repo != "" {
+			opts["repo"][repo] = struct{}{}
+		}
+		if !f.AllTraffic && !IsModelRequest(e) {
+			return
+		}
+		// A request with no repository goes by one of two names in the
+		// repository table, and the table's rows open by that name.
+		if repo == "" {
+			repo = "(no session)"
+			if e.SessionID != "" {
+				repo = "(unknown)"
 			}
-			if e.Time.Before(f.From) || e.Time.After(f.To) {
-				return
-			}
-			prov, repo, res := providerOf(e), repoFor(e.SessionID), ResultOf(e)
-			if e.Model != "" {
-				opts["model"][e.Model] = struct{}{}
-			}
-			if prov != "" {
-				opts["provider"][prov] = struct{}{}
-			}
-			if repo != "" {
-				opts["repo"][repo] = struct{}{}
-			}
-			if !f.AllTraffic && !IsModelRequest(e) {
-				return
-			}
-			// A request with no repository goes by one of two names in the
-			// repository table, and the table's rows open by that name.
-			if repo == "" {
-				repo = "(no session)"
-				if e.SessionID != "" {
-					repo = "(unknown)"
-				}
-			}
-			if f.Model != "" && e.Model != f.Model ||
-				f.Provider != "" && f.Provider != prov && f.Provider != slotOf(e) ||
-				f.Repo != "" && repo != f.Repo ||
-				f.Session != "" && e.SessionID != f.Session ||
-				f.Result != "" && res != f.Result {
-				return
-			}
+		}
+		if f.Model != "" && e.Model != f.Model ||
+			f.Provider != "" && f.Provider != prov && f.Provider != slotOf(e) ||
+			f.Repo != "" && repo != f.Repo ||
+			f.Session != "" && e.SessionID != f.Session ||
+			f.Result != "" && res != f.Result {
+			return
+		}
 
-			t.Requests++
-			switch res {
-			case ResultOK:
-				t.OK++
-				if e.Model != "" && e.DurationMS > 0 {
-					latencies = append(latencies, e.DurationMS)
-				}
-				if e.OutputTokens > 0 && e.DurationMS > 0 {
-					outTok += e.OutputTokens
-					outMS += e.DurationMS
-				}
-			case ResultError:
-				t.Errors++
-			case ResultCancelled:
-				t.Cancelled++
-			case ResultOffline:
-				t.Offline++
-			case ResultNetwork:
-				t.Network++
-			default:
-				t.Unknown++
+		t.Requests++
+		switch res {
+		case ResultOK:
+			t.OK++
+			if e.Model != "" && e.DurationMS > 0 {
+				latencies = append(latencies, e.DurationMS)
 			}
-			t.InputTokens += e.InputTokens
-			t.OutputTokens += e.OutputTokens
-			t.CacheReadTokens += e.CacheReadTokens
-			t.CacheWriteTokens += e.CacheWriteTokens
-			t.USD += e.APIEquivalentUSD
-			if e.PricingUnknown {
-				t.Unpriced++
+			if e.OutputTokens > 0 && e.DurationMS > 0 {
+				outTok += e.OutputTokens
+				outMS += e.DurationMS
 			}
+		case ResultError:
+			t.Errors++
+		case ResultCancelled:
+			t.Cancelled++
+		case ResultOffline:
+			t.Offline++
+		case ResultNetwork:
+			t.Network++
+		default:
+			t.Unknown++
+		}
+		t.InputTokens += e.InputTokens
+		t.OutputTokens += e.OutputTokens
+		t.CacheReadTokens += e.CacheReadTokens
+		t.CacheWriteTokens += e.CacheWriteTokens
+		t.USD += e.APIEquivalentUSD
+		if e.PricingUnknown {
+			t.Unpriced++
+		}
 
-			if i, ok := index[bucketStart(e.Time, f).Unix()]; ok {
-				b := &r.Trend[i]
-				b.Requests++
-				if res == ResultError {
-					b.Errors++
-				}
-				b.InputTokens += e.InputTokens
-				b.OutputTokens += e.OutputTokens
-				b.CacheReadTokens += e.CacheReadTokens
-				b.CacheWriteTokens += e.CacheWriteTokens
-				b.USD += e.APIEquivalentUSD
+		if i, ok := index[bucketStart(e.Time, f).Unix()]; ok {
+			b := &r.Trend[i]
+			b.Requests++
+			if res == ResultError {
+				b.Errors++
 			}
+			b.InputTokens += e.InputTokens
+			b.OutputTokens += e.OutputTokens
+			b.CacheReadTokens += e.CacheReadTokens
+			b.CacheWriteTokens += e.CacheWriteTokens
+			b.USD += e.APIEquivalentUSD
+		}
 
-			model := e.Model
-			if model == "" {
-				model = "(no model)"
-			}
-			addGroup("model", model, e, res)
-			addGroup("provider", prov, e, res)
-			addGroup("repo", repo, e, res)
-			addGroup("result", res, e, res)
+		model := e.Model
+		if model == "" {
+			model = "(no model)"
+		}
+		addGroup("model", model, e, res)
+		addGroup("provider", prov, e, res)
+		addGroup("repo", repo, e, res)
+		addGroup("result", res, e, res)
 
-			// The newest offset+limit rows: older ones fall out of the ring.
-			row := UsageRow{Event: e, Repo: repoFor(e.SessionID), Result: res, Provider: prov}
-			if len(ring) < keep {
-				ring = append(ring, row)
-			} else if keep > 0 {
-				copy(ring, ring[1:])
-				ring[keep-1] = row
-			}
-		})
+		// The newest offset+limit rows: older ones fall out of the ring.
+		row := UsageRow{Event: e, Repo: repoFor(e.SessionID), Result: res, Provider: prov}
+		if len(ring) < keep {
+			ring = append(ring, row)
+		} else if keep > 0 {
+			copy(ring, ring[1:])
+			ring[keep-1] = row
+		}
+	}
+	if f.AllTraffic {
+		files, err := scanWithTraffic(path, f.From, count)
+		r.Files = files
 		if err != nil {
 			return r, err
+		}
+	} else {
+		for _, file := range historyFiles(path, f.From) {
+			r.Files++
+			if err := scanEvents(file, count); err != nil {
+				return r, err
+			}
 		}
 	}
 
