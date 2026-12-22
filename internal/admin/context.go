@@ -114,11 +114,7 @@ func (s *Server) contextInfo(cfg config.Config) contextInfo {
 		if s.repos != nil {
 			repoOf = s.repos.resolve
 		}
-		var sizeAt func(string, time.Time) (int64, bool)
-		if sizes.Len() > 0 {
-			sizeAt = sizes.At
-		}
-		return metrics.CompactionStrategiesTracked(s.metricsPath, time.Now().Add(-contextWindow), fixedAt, delay, repoOf, sizeAt)
+		return metrics.CompactionStrategiesTracked(s.metricsPath, time.Now().Add(-contextWindow), fixedAt, delay, repoOf, sizeInForce(sizes), nil)
 	})
 	ci.Overflow = s.overflowStats()
 	if s.repos != nil {
@@ -272,11 +268,15 @@ const (
 )
 
 func (s *Server) handleCompaction(w http.ResponseWriter, r *http.Request) {
-	var req config.CompactionConfig
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	var form struct {
+		config.CompactionConfig
+		Main *int64 `json:"main_compact_at_tokens"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&form); err != nil {
 		http.Error(w, "bad request body", http.StatusBadRequest)
 		return
 	}
+	req := form.CompactionConfig
 	// "" was the fixed mode before 17 Nov 2026, and a dashboard page loaded
 	// before the update still sends it; written out as "", it would load
 	// as intelligent, the default now.
@@ -304,13 +304,21 @@ func (s *Server) handleCompaction(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("the floor must be between %dk and Compact at (%dk)", minCompactAt/1000, res.CompactAtTokens/1000), http.StatusBadRequest)
 		return
 	}
+	if form.Main != nil && *form.Main != 0 && (*form.Main < minCompactAt || *form.Main > maxCompactAt) {
+		http.Error(w, fmt.Sprintf("the size for main conversations must be between %dk and %dk tokens, or empty", minCompactAt/1000, maxCompactAt/1000), http.StatusBadRequest)
+		return
+	}
 	retarget := false
 	cfg, ok := updateConfig(w, func(c *config.Config) error {
 		// Repository overrides have their own endpoint; this form never
 		// carries them, so it must not wipe them.
 		req.RepoOverrides = c.PrimaryCompaction.RepoOverrides
+		req.MainCompactAtTokens = c.PrimaryCompaction.MainCompactAtTokens
+		if form.Main != nil {
+			req.MainCompactAtTokens = *form.Main
+		}
 		old := c.PrimaryCompaction.Resolved()
-		retarget = old.Mode != res.Mode || old.FloorTokens != res.FloorTokens || old.CompactAtTokens != res.CompactAtTokens || *old.BufferPercent != *res.BufferPercent
+		retarget = old.Mode != res.Mode || old.FloorTokens != res.FloorTokens || old.CompactAtTokens != res.CompactAtTokens || *old.BufferPercent != *res.BufferPercent || old.MainCompactAtTokens != req.MainCompactAtTokens
 		c.PrimaryCompaction = req
 		return nil
 	})
@@ -329,6 +337,9 @@ func (s *Server) handleCompaction(w http.ResponseWriter, r *http.Request) {
 		state = fmt.Sprintf("compaction on: compact at %dk, warn at %d%% (%dk), at least %d minutes between compactions of a session", res.CompactAtTokens/1000, res.WarnAtPercent, res.WarnAtTokens/1000, res.WindowMinutes)
 		if res.Intelligent() {
 			state = fmt.Sprintf("compaction on: a size learned for each repository, up to %dk, at least %d minutes between compactions of a session", res.CompactAtTokens/1000, res.WindowMinutes)
+		}
+		if req.MainCompactAtTokens > 0 {
+			state += fmt.Sprintf(", main conversations at %dk", req.MainCompactAtTokens/1000)
 		}
 		if !req.NoPromptNotice {
 			state += ", shown under your prompt"

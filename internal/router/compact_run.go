@@ -24,6 +24,7 @@ const minSummarisedShare = 0.30
 
 type compactState struct {
 	lastContext int64
+	agent       bool
 	warnedAt    time.Time
 	startedAt   time.Time // last compaction started; the window runs from here
 	skippedAt   time.Time // last "nothing to summarise" log line, to keep it to one per window
@@ -497,7 +498,7 @@ func (s *Server) applyCompaction(in *http.Request, body []byte) ([]byte, *http.R
 	key := prefix + conversationID(msgs[0])
 	if prev := threadContinues(top); prev != "" {
 		_, root := s.repos.Resolve(sid)
-		cfg, _ := cfg.ForRepo(root)
+		cfg, _ := cfg.ForConversation(root, mainConversation(in))
 		return s.applyThreadRequest(in, body, msgs, cfg, prefix, prev)
 	}
 	if isSideRequest(msgs) {
@@ -506,9 +507,13 @@ func (s *Server) applyCompaction(in *http.Request, body []byte) ([]byte, *http.R
 	// The session's repository may have its own Compact at, or none. Looked
 	// up outside the lock: the first lookup reads the transcript.
 	_, root := s.repos.Resolve(sid)
-	cfg, override := cfg.ForRepo(root)
+	ownSize := cfg.MainCompactAtTokens > 0 && mainConversation(in)
+	cfg, override := cfg.ForConversation(root, mainConversation(in))
 	limit := fmt.Sprintf("compact at %dk", cfg.CompactAtTokens/1000)
-	if override != nil {
+	switch {
+	case override == nil && ownSize:
+		limit += " for main conversations"
+	case override != nil:
 		limit += " for " + filepath.Base(root)
 		if override.Learned {
 			limit += ", learned"
@@ -534,6 +539,7 @@ func (s *Server) applyCompaction(in *http.Request, body []byte) ([]byte, *http.R
 	first := st.seen.IsZero()
 	st.seen = now
 	st.thread = false
+	st.agent = !mainConversation(in)
 	// The history Burst asked for, under a conversation nobody has measured:
 	// it is the thread's, so it holds what the thread held. Once, and only
 	// for a history long enough to be the conversation and not a subagent

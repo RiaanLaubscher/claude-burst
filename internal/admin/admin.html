@@ -1260,6 +1260,10 @@
           <label for="compactAt" id="compactAtLabel">Compact at (k tokens)</label>
           <input type="number" id="compactAt" min="50" max="900" step="10" style="width:110px">
         </div>
+        <div>
+          <label for="compactMainAt" title="A size of their own for the conversations you type in, so long planning work keeps more of its history. Subagents keep the size the repository has. A repository you gave a size of its own keeps that one. Empty: the same size for both">Main conversations (k tokens)</label>
+          <input type="number" id="compactMainAt" min="50" max="900" step="10" placeholder="same" style="width:110px">
+        </div>
         <div data-ic>
           <label for="icFloor">Never below (k tokens)</label>
           <input type="number" id="icFloor" min="50" max="900" step="10" style="width:110px">
@@ -3364,6 +3368,7 @@ function renderCompaction(s) {
       $("compactAt").value = Math.round((k.compact_at_tokens || 300000) / 1000);
       $("compactWindow").value = k.window_minutes || 30;
     }
+    if (document.activeElement !== $("compactMainAt")) $("compactMainAt").value = k.main_compact_at_tokens ? Math.round(k.main_compact_at_tokens / 1000) : "";
     if (document.activeElement !== $("icFloor")) $("icFloor").value = Math.round((k.floor_tokens || 100000) / 1000);
     if (document.activeElement !== $("icBuffer")) $("icBuffer").value = k.buffer_percent ?? 20;
     setMode(k.mode || "intelligent");
@@ -3512,6 +3517,7 @@ async function saveCompaction() {
     window_minutes: parseInt($("compactWindow").value, 10) || 0,
     mode: getMode(),
     floor_tokens: (parseInt($("icFloor").value, 10) || 0) * 1000,
+    main_compact_at_tokens: (parseInt($("compactMainAt").value, 10) || 0) * 1000,
     buffer_percent: Math.max(0, parseInt($("icBuffer").value, 10) || 0),
   };
   compactBusy = true;
@@ -3584,9 +3590,9 @@ function renderLearned(v) {
   }
   const src = {learned: ["learned", "p"], override: ["your override", "s"], off: ["never", "s"], fixed: ["fixed", "s"], start: ["starting size", "s"]};
   $("icTable").innerHTML = `<div class="hint" style="margin-bottom:4px">${on
-      ? `On: sessions compact at each repository's learned size, between ${k(v.floor)} and ${k(v.fixed)}, the latest size that costs no more than 5% above the cheapest, at most once every ${v.delay_minutes} minutes for a session.`
-      : `Off: every repository compacts at ${k(v.fixed)}. <b>Would be</b> shows what this mode would use.`}</div>
-    <div class="ic-scroll"><table><thead><tr><th>Repository</th><th class="num">Compact at now</th><th class="num">${on ? "Target" : "Would be"}</th>
+      ? `On: ${v.main ? `main conversations compact at ${k(v.main)}, unless you gave the repository a size of its own, and subagents` : "sessions"} compact at each repository's learned size, between ${k(v.floor)} and ${k(v.fixed)}, the latest size that costs no more than 5% above the cheapest, at most once every ${v.delay_minutes} minutes for a session.`
+      : `Off: every repository compacts at ${k(v.fixed)}${v.main ? `, and main conversations at ${k(v.main)}` : ""}. <b>Would be</b> shows what this mode would use.`}</div>
+    <div class="ic-scroll"><table><thead><tr><th>Repository</th><th class="num">${v.main ? "Subagents compact at" : "Compact at now"}</th><th class="num">${on ? "Target" : "Would be"}</th>
       <th class="num" title="The context a compaction leaves behind (median)">Leaves</th>
       <th class="num" title="How fast the context grows, per request (median)">Grows / turn</th>
       <th class="num" title="Summary call and cache rewrite (median)">Cost each</th>
@@ -3610,7 +3616,7 @@ function renderLearned(v) {
       }).join("")}</tbody></table></div>`;
 }
 // One setting, shown in both places.
-for (const id of ["icFloor", "icBuffer"]) $(id).addEventListener("input", () => {
+for (const id of ["compactMainAt", "icFloor", "icBuffer"]) $(id).addEventListener("input", () => {
   compactDirty = true;
   $("icNote").textContent = "Not saved yet: press Save to apply.";
 });

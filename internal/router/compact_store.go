@@ -97,6 +97,7 @@ func newCompactor(c config.CompactionConfig, path string, logger *log.Logger) *c
 type savedCompaction struct {
 	MaskedUnder string    `json:"masked_under,omitempty"`
 	LastContext int64     `json:"last_context"`
+	Agent       bool      `json:"agent,omitempty"`
 	WarnedAt    time.Time `json:"warned_at"`
 	StartedAt   time.Time `json:"started_at"`
 	Pending     bool      `json:"pending,omitempty"`
@@ -156,7 +157,7 @@ func (c *compactor) load() {
 		return
 	}
 	for k, v := range saved {
-		st := &compactState{lastContext: v.LastContext, warnedAt: v.WarnedAt, startedAt: v.StartedAt,
+		st := &compactState{lastContext: v.LastContext, agent: v.Agent, warnedAt: v.WarnedAt, startedAt: v.StartedAt,
 			summary: v.Summary, p0: v.P0, hash: v.Hash, swapAt: v.SwapAt,
 			next: v.Next, nextP0: v.NextP0, nextHash: v.NextHash, nextTightP0: v.NextTightP0, nextTightHash: v.NextTightHash, seen: v.Seen,
 			notices: v.Notices, swappedFrom: v.SwappedFrom, swappedMsgs: v.SwappedMsgs, exposureWarned: v.ExposureWarned, hand: v.Hand,
@@ -201,7 +202,7 @@ func (c *compactor) save() {
 			delete(c.sessions, k)
 			continue
 		}
-		out[k] = savedCompaction{LastContext: st.lastContext, WarnedAt: st.warnedAt, StartedAt: st.startedAt, Pending: st.pending,
+		out[k] = savedCompaction{LastContext: st.lastContext, Agent: st.agent, WarnedAt: st.warnedAt, StartedAt: st.startedAt, Pending: st.pending,
 			Summary: st.summary, P0: st.p0, Hash: st.hash, SwapAt: st.swapAt,
 			Next: st.next, NextP0: st.nextP0, NextHash: st.nextHash, NextTightP0: st.nextTightP0, NextTightHash: st.nextTightHash, Seen: st.seen,
 			Notices: st.notices, SwappedFrom: st.swappedFrom, SwappedMsgs: st.swappedMsgs, ExposureWarned: st.exposureWarned, Hand: st.hand, Tail: st.tail, MaskedUnder: st.maskedUnder,
@@ -498,7 +499,8 @@ func (s *Server) CompactionOutcomesPath() string { return s.compaction.outcomes 
 // short append.
 func (c *compactor) outcome(key, kind string) {
 	sid, _, _ := strings.Cut(key, "|")
-	if err := autocompact.AppendOutcome(c.outcomes, autocompact.Outcome{Time: time.Now(), Session: sid, Kind: kind}); err != nil {
+	st := c.sessions[key]
+	if err := autocompact.AppendOutcome(c.outcomes, autocompact.Outcome{Time: time.Now(), Session: sid, Kind: kind, Agent: st != nil && st.agent}); err != nil {
 		c.logger.Printf("compaction outcome not logged: %v", err)
 	}
 }

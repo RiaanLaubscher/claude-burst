@@ -250,6 +250,15 @@ One *Compact at* does not suit every repository. With **Mode** set to **Intellig
 - **What a compaction is charged.** The summary call, and writing what it leaves to the cache where it would have been read. Cache writes are priced at what Anthropic bills: twice the input rate for the one-hour cache Claude Code uses on a subscription, 1.25 times for the five-minute one. Until 7 Oct 2026 every write was priced at 1.25 times, which read 14 days of writes here as $105 when they were $168. Requests logged before that day keep the old price: the log did not say which cache they wrote to.
 - **Going back to the full history is a loss.** When a summary stops fitting and the whole history goes again, it is written to the cache again, and that is charged to the compaction: two of those on 3 Oct 2026 cost $4.57 and $6.70, more than every summary that week.
 
+### A size of their own for main conversations
+
+**Give the conversations you type in more room than the subagents they start.** Set **Main conversations** (dashboard, Pauseless Compaction; `main_compact_at_tokens` in `config.json`). Empty, the default, is one size for both.
+
+- **Why.** A learned size is the cheapest one, and the log has no figure for what a summary loses. A subagent does one task and hands back a result; a long planning session is where the lost detail is missed. In 14 days here, 79 of the 176 compactions of main conversations came from a learned size (313k at the median) or the idle rule (183k).
+- **What wins.** A repository's own override first, or *never*. Then this size, for a main conversation. Then the learned size, which is what a subagent gets. It works the same in the Static mode, with *Compact at* for the subagents.
+- **What is learned from.** With it set, only subagents' requests, summaries and losses: a size that no longer applies to main conversations is not worked out from them. The replay on the dashboard still covers both, each at the size it had.
+- **Claude Code has a limit of its own**, about 367k unless you changed it. A size over that needs `/autocompact 600k` in Claude Code, once for each model you use, or Claude Code compacts first.
+
 ### Before the cache goes cold
 
 **A session left alone for 50 minutes is summarised while its cache can still be read**, whatever its *Compact at*, when its context is at the **Floor** or more.
@@ -266,7 +275,7 @@ One *Compact at* does not suit every repository. With **Mode** set to **Intellig
 
 The table lists each repository with the limit in force, the target, what a compaction leaves, growth per turn, cost, payback and the compactions that lost money, with the reason in words. With the mode off the table still shows what it would use.
 
-**For other tools:** `GET http://127.0.0.1:7788/api/GetAutoCompactionThreshold?folder=<name or full path>` (or `?session=<id>`) answers with the limit in force for that folder: `threshold` (tokens, 0 when never), `source` (`learned`, `override`, `start` for the intelligent mode's starting size with nothing learned yet, `fixed` or `off`), `fixed`, `floor`, `target`, `delay_minutes`, `failures` and `reason`. The cost sidebar asks it for the folder a session runs in.
+**For other tools:** `GET http://127.0.0.1:7788/api/GetAutoCompactionThreshold?folder=<name or full path>` (or `?session=<id>`) answers with the limit in force for that folder's main conversations (the subagents' is in `subagents` when it is another): `threshold` (tokens, 0 when never), `source` (`learned`, `override`, `start` for the intelligent mode's starting size with nothing learned yet, `fixed` or `off`), `fixed`, `floor`, `target`, `delay_minutes`, `failures` and `reason`. The cost sidebar asks it for the folder a session runs in.
 
 ## A different limit for some repositories
 

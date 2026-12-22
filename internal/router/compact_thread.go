@@ -126,6 +126,7 @@ func (s *Server) applyThreadRequest(in *http.Request, body []byte, msgs []json.R
 	st := s.compaction.state(key)
 	st.seen = now
 	st.thread = true
+	st.agent = !mainConversation(in)
 	// The thread's own size: Claude Code's side requests send the same
 	// conversation whole, compacted, and their responses report that size.
 	// On 6 Oct 2026 a panel read "115k, compacted" over a thread at 408k.

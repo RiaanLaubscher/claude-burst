@@ -153,6 +153,7 @@ type Outcome struct {
 	Time    time.Time `json:"time"`
 	Session string    `json:"session"`
 	Kind    string    `json:"kind"`
+	Agent   bool      `json:"agent,omitempty"`
 }
 
 // Failures is the compactions that lost money in the window: what one cost

@@ -329,7 +329,7 @@ func (s *Server) compactionRows(prefix string) []CompactionSession {
 		}
 		sid, model, _ := strings.Cut(k, "|")
 		model, _, _ = strings.Cut(model, "|")
-		cfg, override := s.compaction.cfg.ForRepo(repos[sid].root)
+		cfg, override := s.compaction.cfg.ForConversation(repos[sid].root, !st.agent)
 		state := "ok"
 		switch {
 		case st.pending:

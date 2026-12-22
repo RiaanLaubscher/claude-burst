@@ -65,8 +65,9 @@ type PruneConfig struct {
 // below: compact at 300k tokens of context, warn at 80% of that, and compact
 // any one session at most once per 30 minutes.
 type CompactionConfig struct {
-	Enabled         bool  `json:"enabled,omitempty"`
-	CompactAtTokens int64 `json:"compact_at_tokens,omitempty"`
+	Enabled             bool  `json:"enabled,omitempty"`
+	CompactAtTokens     int64 `json:"compact_at_tokens,omitempty"`
+	MainCompactAtTokens int64 `json:"main_compact_at_tokens,omitempty"`
 	// WarnAtPercent is the warning as a percentage of CompactAtTokens, so
 	// moving the threshold moves the warning with it.
 	WarnAtPercent int `json:"warn_at_percent,omitempty"`
@@ -171,6 +172,16 @@ func (c CompactionConfig) ForRepo(root string) (CompactionConfig, *RepoCompactio
 		return c, &RepoCompaction{Repo: root, CompactAtTokens: at, Learned: true}
 	}
 	return c.unlearned(), nil
+}
+
+func (c CompactionConfig) ForConversation(root string, main bool) (CompactionConfig, *RepoCompaction) {
+	res, o := c.ForRepo(root)
+	if !main || c.MainCompactAtTokens <= 0 || (o != nil && !o.Learned) {
+		return res, o
+	}
+	res.CompactAtTokens = c.MainCompactAtTokens
+	res.WarnAtTokens = res.warnAt(c.MainCompactAtTokens)
+	return res, nil
 }
 
 // StartTokens is the size a repository compacts at in the intelligent mode
