@@ -184,3 +184,50 @@ func TestALearnPutsTheSizesInForceOnRecord(t *testing.T) {
 		t.Fatalf("before it was switched off: %d, want 160k", at)
 	}
 }
+
+func TestTheMainSizeIsSavedKeptAndAnswered(t *testing.T) {
+	s := newTestServer(t)
+	writeConfig(t, os.Getenv("HOME"))
+	root := seedLearned(t, s)
+	const body = `{"enabled":true,"mode":"intelligent","compact_at_tokens":300000%s}`
+	save := func(extra string, status int) string {
+		t.Helper()
+		rr := mutate(t, s, "/api/compaction", strings.Replace(body, "%s", extra, 1))
+		if rr.Code != status {
+			t.Fatalf("save %q: %d %s, want %d", extra, rr.Code, rr.Body.String(), status)
+		}
+		return rr.Body.String()
+	}
+	saved := func() int64 {
+		t.Helper()
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg.PrimaryCompaction.MainCompactAtTokens
+	}
+	for _, bad := range []string{`,"main_compact_at_tokens":10000`, `,"main_compact_at_tokens":950000`, `,"main_compact_at_tokens":-1`} {
+		save(bad, http.StatusBadRequest)
+	}
+	if got := save(`,"main_compact_at_tokens":400000`, http.StatusOK); saved() != 400_000 || !strings.Contains(got, "main conversations at 400k") {
+		t.Fatalf("saved %d: %s", saved(), got)
+	}
+	a, _ := threshold(t, s, "folder=my-project")
+	if a.Threshold != 400_000 || a.Source != "main" || a.Subagents != 150_000 || !strings.Contains(a.Reason, "main conversations") {
+		t.Fatalf("with a main size: %+v", a)
+	}
+	save("", http.StatusOK)
+	if saved() != 400_000 {
+		t.Fatalf("a page that does not know the setting wiped it: %d", saved())
+	}
+	if rr := mutate(t, s, "/api/compaction/repo", `{"repo":"`+root+`","compact_at_tokens":500000}`); rr.Code != http.StatusOK {
+		t.Fatalf("override: %d %s", rr.Code, rr.Body.String())
+	}
+	if a, _ = threshold(t, s, "folder=my-project"); a.Threshold != 500_000 || a.Source != "override" {
+		t.Fatalf("the user's own size for the repository: %+v", a)
+	}
+	save(`,"main_compact_at_tokens":0`, http.StatusOK)
+	if saved() != 0 {
+		t.Fatalf("0 did not take it off: %d", saved())
+	}
+}

@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/andrewbakercloudscale/claude-burst/internal/config"
+
+	"github.com/andrewbakercloudscale/claude-burst/internal/metrics"
 )
 
 // lockedBuffer is a log destination a handler goroutine and the test can
@@ -251,8 +253,9 @@ func TestControlPlaneStreamEndingEarlyIsNotAFailedReply(t *testing.T) {
 	if logged := logBuf.String(); strings.Contains(logged, "error stage=") {
 		t.Fatalf("logged as an error:\n%s", logged)
 	}
-	waitFor(t, func() bool { m, _ := os.ReadFile(metricsPath); return len(m) > 0 })
-	if m, _ := os.ReadFile(metricsPath); strings.Contains(string(m), `"http_status":502`) {
+	trafficPath := metrics.TrafficPath(metricsPath)
+	waitFor(t, func() bool { m, _ := os.ReadFile(trafficPath); return len(m) > 0 })
+	if m, _ := os.ReadFile(trafficPath); strings.Contains(string(m), `"http_status":502`) {
 		t.Fatalf("counted as an upstream failure, which can raise an alert:\n%s", m)
 	}
 }

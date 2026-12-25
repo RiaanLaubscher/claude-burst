@@ -34,6 +34,7 @@ func TestHandoffFileFollowsTheSummaryInForce(t *testing.T) {
 	all := msgs(t, session)
 	send(t, s, "S", all[:5])
 	send(t, s, "S", all[:7])
+	s.compaction.running.Wait()
 	if _, ok := readHandoff(t, s, "S"); ok {
 		t.Fatal("no hand-off before a summary is in force")
 	}

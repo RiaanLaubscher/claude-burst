@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -144,7 +145,47 @@ func (s *Server) WatchIdleSessions(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			s.compactIdle(time.Now())
+			now := time.Now()
+			s.compactIdle(now)
+			s.forgetSmallSessions(now)
+		}
+	}
+}
+
+const (
+	smallIdleTTL  = time.Hour
+	smallCheckGap = 2 * time.Minute
+)
+
+func (st *compactState) smallAndIdle(now time.Time, floor int64) bool {
+	if st.lastContext >= floor || !st.startedAt.IsZero() {
+		return false
+	}
+	if st.summary != "" || st.next != "" || st.pending || st.hand != nil || len(st.notices) > 0 {
+		return false
+	}
+	return now.Sub(st.seen.Round(0)) >= smallIdleTTL && now.Sub(st.polled.Round(0)) >= smallIdleTTL
+}
+
+func (s *Server) forgetSmallSessions(now time.Time) {
+	now = now.Round(0)
+	s.compaction.mu.Lock()
+	defer s.compaction.mu.Unlock()
+	last := s.compaction.smallChecked
+	s.compaction.smallChecked = now
+	if now.Sub(last) > smallCheckGap {
+		return
+	}
+	keep := map[string]bool{}
+	for key, st := range s.compaction.sessions {
+		if !st.smallAndIdle(now, s.compaction.cfg.FloorTokens) {
+			sid, _, _ := strings.Cut(key, "|")
+			keep[sid] = true
+		}
+	}
+	for key := range s.compaction.sessions {
+		if sid, _, _ := strings.Cut(key, "|"); !keep[sid] {
+			delete(s.compaction.sessions, key)
 		}
 	}
 }

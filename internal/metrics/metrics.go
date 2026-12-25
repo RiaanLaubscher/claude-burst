@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -209,17 +210,13 @@ type Summary struct {
 // rotation, and the daily-spend alert with it.
 func Summarize(path string, since time.Time) (Summary, error) {
 	var s Summary
-	for _, p := range historyFiles(path, since) {
-		if err := scanEvents(p, func(e Event) {
-			if !since.IsZero() && e.Time.Before(since) {
-				return
-			}
-			s.add(e)
-		}); err != nil {
-			return s, err
+	_, err := scanWithTraffic(path, since, func(e Event) {
+		if !since.IsZero() && e.Time.Before(since) {
+			return
 		}
-	}
-	return s, nil
+		s.add(e)
+	})
+	return s, err
 }
 
 func (s *Summary) add(e Event) {
@@ -280,16 +277,20 @@ func Recent(path string, limit int) ([]Event, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	v, err := heldEvents(path)
+	events, err := newest(path, limit)
 	if err != nil {
 		return nil, err
 	}
-	n := v.len()
-	out := make([]Event, 0, min(n, limit))
-	for i := n - 1; i >= 0 && len(out) < limit; i-- {
-		out = append(out, v.at(i))
+	traffic, err := newest(TrafficPath(path), limit)
+	if err != nil {
+		return nil, err
 	}
-	return out, nil
+	if len(traffic) == 0 {
+		return events, nil
+	}
+	events = append(events, traffic...)
+	slices.SortStableFunc(events, func(a, b Event) int { return b.Time.Compare(a.Time) })
+	return events[:min(len(events), limit)], nil
 }
 
 // ---------------------------------------------------------------------------
@@ -512,104 +513,102 @@ func Daily(path string, days int) (History, error) {
 	netKinds, netPaths := map[string]int{}, map[string]int{}
 
 	ct := newCompactionTracker()
-	for _, f := range historyFiles(path, start) {
-		h.Files++
-		err := scanEvents(f, func(e Event) {
-			if earliest.IsZero() || e.Time.Before(earliest) {
-				earliest = e.Time
-			}
-			// Before the window check: a swap just before midnight sets the
-			// saving the next day's requests are credited with.
-			fx := ct.observe(e)
-			if e.Time.Before(start) {
-				return
-			}
-			i, ok := index[dayNum(e.Time)]
-			if !ok {
-				// A timestamp in the future, or one the day loop above did
-				// not produce. Counted in the window totals but not placed
-				// on a bar it has no home on.
-				return
-			}
-			d := &h.Days[i]
-			d.CompactedTokens += fx.saved
-			d.CompactedUSD += fx.savedUSD
-			d.CompactionSummaryUSD += fx.summaryUSD
-			d.CompactionRewriteUSD += fx.rewriteUSD
-			d.Requests++
-			switch slotOf(e) {
-			case "primary":
-				d.PrimaryRequests++
-				d.PrimaryTokens += allTokens(e)
-				d.PrimaryUSD += e.APIEquivalentUSD
-			case "secondary":
-				d.SecondaryRequests++
-				d.SecondaryTokens += allTokens(e)
-				d.SecondaryUSD += e.APIEquivalentUSD
-				d.SecondarySentTokens += e.InputTokens + e.CacheReadTokens + e.CacheWriteTokens
-				d.PrunedTokens += e.PrunedBytes / BytesPerToken
-				d.PrunedUSD += e.PrunedUSD
-			}
-			switch {
-			case IsError(e):
-				d.Errors++
-			case IsOffline(e):
-				d.Offline++
-			case e.HTTPStatus == StatusClientClosed:
-				d.Cancelled++
-			case IsNetwork(e):
-				d.Network++
-				if dayNum(e.Time) == today {
-					h.Network.Count++
-					netKinds[NetworkKind(e)]++
-					netPaths[NetworkPathLabel(e.Destination)]++
-					if e.Time.After(netLast) {
-						netLast = e.Time
-					}
-				}
-			}
-			d.InputTokens += e.InputTokens
-			d.OutputTokens += e.OutputTokens
-			d.APIEquivalentUSD += e.APIEquivalentUSD
-			if e.SessionID != "" {
-				if h.SessionUse == nil {
-					h.SessionUse = map[string]SessionUse{}
-				}
-				su := h.SessionUse[e.SessionID]
-				su.Requests++
-				su.USD += e.APIEquivalentUSD
-				su.Unpriced = su.Unpriced || e.PricingUnknown
-				h.SessionUse[e.SessionID] = su
-				sessions[e.SessionID] = struct{}{}
-				daySessions[d.Date][e.SessionID] = struct{}{}
-			}
-			if e.HTTPStatus >= 200 && e.HTTPStatus < 300 && e.DurationMS > 0 {
-				latencies = append(latencies, e.DurationMS)
-			}
-			if m := e.Model; m != "" {
-				// Keyed by SLOT AND MODEL, not model alone. claude-opus-5 is
-				// served by both slots -- by the subscription on primary and
-				// by Bedrock on secondary -- and merging them produced one
-				// row labelled "primary" carrying the secondary's metered
-				// spend inside it. On 2026-08-31 that was $32 of Bedrock
-				// filed under the subscription, in the one view whose whole
-				// job is to say where the money went.
-				key := slotOf(e) + "\x00" + m
-				u := models[key]
-				if u == nil {
-					u = &ModelUse{Model: m, Slot: slotOf(e)}
-					models[key] = u
-				}
-				u.Requests++
-				u.Tokens += allTokens(e)
-				u.USD += e.APIEquivalentUSD
-				u.Unpriced = u.Unpriced || e.PricingUnknown
-			}
-			addToSummary(&h.Window, e)
-		})
-		if err != nil {
-			return h, err
+	files, err := scanWithTraffic(path, start, func(e Event) {
+		if earliest.IsZero() || e.Time.Before(earliest) {
+			earliest = e.Time
 		}
+		// Before the window check: a swap just before midnight sets the
+		// saving the next day's requests are credited with.
+		fx := ct.observe(e)
+		if e.Time.Before(start) {
+			return
+		}
+		i, ok := index[dayNum(e.Time)]
+		if !ok {
+			// A timestamp in the future, or one the day loop above did
+			// not produce. Counted in the window totals but not placed
+			// on a bar it has no home on.
+			return
+		}
+		d := &h.Days[i]
+		d.CompactedTokens += fx.saved
+		d.CompactedUSD += fx.savedUSD
+		d.CompactionSummaryUSD += fx.summaryUSD
+		d.CompactionRewriteUSD += fx.rewriteUSD
+		d.Requests++
+		switch slotOf(e) {
+		case "primary":
+			d.PrimaryRequests++
+			d.PrimaryTokens += allTokens(e)
+			d.PrimaryUSD += e.APIEquivalentUSD
+		case "secondary":
+			d.SecondaryRequests++
+			d.SecondaryTokens += allTokens(e)
+			d.SecondaryUSD += e.APIEquivalentUSD
+			d.SecondarySentTokens += e.InputTokens + e.CacheReadTokens + e.CacheWriteTokens
+			d.PrunedTokens += e.PrunedBytes / BytesPerToken
+			d.PrunedUSD += e.PrunedUSD
+		}
+		switch {
+		case IsError(e):
+			d.Errors++
+		case IsOffline(e):
+			d.Offline++
+		case e.HTTPStatus == StatusClientClosed:
+			d.Cancelled++
+		case IsNetwork(e):
+			d.Network++
+			if dayNum(e.Time) == today {
+				h.Network.Count++
+				netKinds[NetworkKind(e)]++
+				netPaths[NetworkPathLabel(e.Destination)]++
+				if e.Time.After(netLast) {
+					netLast = e.Time
+				}
+			}
+		}
+		d.InputTokens += e.InputTokens
+		d.OutputTokens += e.OutputTokens
+		d.APIEquivalentUSD += e.APIEquivalentUSD
+		if e.SessionID != "" {
+			if h.SessionUse == nil {
+				h.SessionUse = map[string]SessionUse{}
+			}
+			su := h.SessionUse[e.SessionID]
+			su.Requests++
+			su.USD += e.APIEquivalentUSD
+			su.Unpriced = su.Unpriced || e.PricingUnknown
+			h.SessionUse[e.SessionID] = su
+			sessions[e.SessionID] = struct{}{}
+			daySessions[d.Date][e.SessionID] = struct{}{}
+		}
+		if e.HTTPStatus >= 200 && e.HTTPStatus < 300 && e.DurationMS > 0 {
+			latencies = append(latencies, e.DurationMS)
+		}
+		if m := e.Model; m != "" {
+			// Keyed by SLOT AND MODEL, not model alone. claude-opus-5 is
+			// served by both slots -- by the subscription on primary and
+			// by Bedrock on secondary -- and merging them produced one
+			// row labelled "primary" carrying the secondary's metered
+			// spend inside it. On 2026-08-31 that was $32 of Bedrock
+			// filed under the subscription, in the one view whose whole
+			// job is to say where the money went.
+			key := slotOf(e) + "\x00" + m
+			u := models[key]
+			if u == nil {
+				u = &ModelUse{Model: m, Slot: slotOf(e)}
+				models[key] = u
+			}
+			u.Requests++
+			u.Tokens += allTokens(e)
+			u.USD += e.APIEquivalentUSD
+			u.Unpriced = u.Unpriced || e.PricingUnknown
+		}
+		addToSummary(&h.Window, e)
+	})
+	h.Files = files
+	if err != nil {
+		return h, err
 	}
 
 	for i := range h.Days {
@@ -663,26 +662,29 @@ func historyFiles(path string, start time.Time) []string {
 	return append(files, path)
 }
 
+func Oldest(path string, since time.Time) time.Time {
+	for _, f := range historyFiles(path, since) {
+		if v, err := heldEvents(f); err == nil && v.len() > 0 {
+			return v.at(0).Time
+		}
+	}
+	return time.Time{}
+}
+
 // Scan calls fn with every event at or after start, oldest first, across
 // the rotated files too. It returns the oldest event read, before start or
 // not, which is what says whether the window is covered, and how many files
 // were read.
 func Scan(path string, start time.Time, fn func(Event)) (earliest time.Time, files int, err error) {
-	for _, f := range historyFiles(path, start) {
-		files++
-		err := scanEvents(f, func(e Event) {
-			if earliest.IsZero() || e.Time.Before(earliest) {
-				earliest = e.Time
-			}
-			if !e.Time.Before(start) {
-				fn(e)
-			}
-		})
-		if err != nil {
-			return earliest, files, err
+	files, err = scanWithTraffic(path, start, func(e Event) {
+		if earliest.IsZero() || e.Time.Before(earliest) {
+			earliest = e.Time
 		}
-	}
-	return earliest, files, nil
+		if !e.Time.Before(start) {
+			fn(e)
+		}
+	})
+	return earliest, files, err
 }
 
 // Percentile is the nearest-rank percentile the dashboard's latencies use.

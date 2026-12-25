@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -46,35 +47,11 @@ func (s *Server) learnCompaction(cfg config.Config, now time.Time) autocompact.S
 		s.learned = autocompact.Load(path)
 	}
 	c := cfg.PrimaryCompaction.Resolved()
-	since := now.Add(-autocompact.Window)
-	runs, failed, err := metrics.CompactionRunsSince(s.metricsPath, since)
-	if err != nil {
+	in, ok := s.learnerInputs(c, now)
+	if !ok {
 		return s.learned
 	}
-	// Every size replayed over each repository's own requests, with the
-	// delay a real session has between its compactions: what the learner
-	// takes a size from where there are requests enough. With the sizes in
-	// force on record, the replay at those is checked against the bill,
-	// and how far apart they were is how far the learner trusts it.
-	measured := map[string]metrics.StrategyRepo{}
-	var sizeAt func(string, time.Time) (int64, bool)
-	if sizes := s.sizesOnRecord(); sizes.Len() > 0 {
-		sizeAt = sizes.At
-	}
-	if sweep, err := metrics.CompactionStrategiesTracked(s.metricsPath, since, config.DefaultCompactionCompactAt, time.Duration(c.WindowMinutes)*time.Minute, s.repos.resolve, sizeAt); err == nil {
-		for _, r := range sweep.Repos {
-			if r.Path != "" {
-				measured[r.Path] = r
-			}
-		}
-	}
-	st := autocompact.Learn(s.learned, autocompact.Inputs{
-		Runs: runs, Failed: failed, Measured: measured,
-		Outcomes:  autocompact.ReadOutcomes(s.gateway.CompactionOutcomesPath(), since),
-		Resolve:   s.repos.resolve,
-		ReadPrice: metrics.CacheReadPrice,
-		Now:       now,
-	}, autocompact.Bounds{Floor: c.FloorTokens, Ceiling: c.CompactAtTokens, Start: c.StartTokens(), BufferPercent: *c.BufferPercent}, c.Enabled && c.Intelligent())
+	st := autocompact.Learn(s.learned, in, autocompact.Bounds{Floor: c.FloorTokens, Ceiling: c.CompactAtTokens, Start: c.StartTokens(), BufferPercent: *c.BufferPercent}, c.Enabled && c.Intelligent())
 	s.learned = st
 	if path != "" {
 		_ = autocompact.Save(path, st)
@@ -82,6 +59,61 @@ func (s *Server) learnCompaction(cfg config.Config, now time.Time) autocompact.S
 	s.recordSizes(c, st, now)
 	s.gateway.SetLearnedCompaction(st.Thresholds())
 	return st
+}
+
+func (s *Server) learnerInputs(c config.CompactionConfig, now time.Time) (autocompact.Inputs, bool) {
+	since := now.Add(-autocompact.Window)
+	outcomesSince := since
+	if oldest := metrics.Oldest(s.metricsPath, since); oldest.After(since) {
+		outcomesSince = oldest
+	}
+	in := autocompact.Inputs{
+		Measured:  map[string]metrics.StrategyRepo{},
+		Outcomes:  autocompact.ReadOutcomes(s.gateway.CompactionOutcomesPath(), outcomesSince),
+		Resolve:   s.repos.resolve,
+		ReadPrice: metrics.CacheReadPrice,
+		Now:       now,
+	}
+	readRuns := metrics.CompactionRunsSince
+	var keep func(metrics.Event) bool
+	if c.MainCompactAtTokens > 0 {
+		keep = metrics.SubagentRequest
+		readRuns = func(path string, since time.Time) ([]metrics.CompactionRun, []metrics.SummaryFailure, error) {
+			return metrics.CompactionRunsOf(path, since, keep)
+		}
+		in.Outcomes = slices.DeleteFunc(in.Outcomes, func(o autocompact.Outcome) bool { return !o.Agent })
+	}
+	var err error
+	if in.Runs, in.Failed, err = readRuns(s.metricsPath, since); err != nil {
+		return in, false
+	}
+	// Every size replayed over each repository's own requests, with the
+	// delay a real session has between its compactions: what the learner
+	// takes a size from where there are requests enough. With the sizes in
+	// force on record, the replay at those is checked against the bill,
+	// and how far apart they were is how far the learner trusts it.
+	sweep, err := metrics.CompactionStrategiesTracked(s.metricsPath, since, config.DefaultCompactionCompactAt, time.Duration(c.WindowMinutes)*time.Minute, s.repos.resolve, sizeInForce(s.sizesOnRecord()), keep)
+	if err != nil {
+		return in, true
+	}
+	for _, r := range sweep.Repos {
+		if r.Path != "" {
+			in.Measured[r.Path] = r
+		}
+	}
+	return in, true
+}
+
+func sizeInForce(sizes autocompact.Sizes) func(root string, main bool, at time.Time) (int64, bool) {
+	if sizes.Len() == 0 {
+		return nil
+	}
+	return func(root string, main bool, at time.Time) (int64, bool) {
+		if main {
+			return sizes.MainAt(root, at)
+		}
+		return sizes.At(root, at)
+	}
 }
 
 // sizesPath is the record of the Compact at in force, beside the learner's
@@ -125,6 +157,7 @@ func (s *Server) recordSizes(c config.CompactionConfig, st autocompact.State, no
 		inForceNow[root] = autocompact.SizeChange{At: at, Source: source}
 	}
 	_, _ = s.sizes.Record(s.sizesPath(), now, inForceNow)
+	_, _ = s.sizes.RecordMain(s.sizesPath(), now, c.MainCompactAtTokens)
 }
 
 // sizesOnRecord is the record as it stands, for a replay to read while the
@@ -189,6 +222,7 @@ type learnedView struct {
 	Mode    string        `json:"mode"` // "" fixed, "intelligent"
 	Enabled bool          `json:"enabled"`
 	Fixed   int64         `json:"fixed"`
+	Main    int64         `json:"main,omitempty"`
 	Start   int64         `json:"start"` // what a repository with nothing learned compacts at
 	Floor   int64         `json:"floor"`
 	Buffer  int           `json:"buffer_percent"`
@@ -216,7 +250,7 @@ func inForce(c config.CompactionConfig, root string) (int64, string) {
 func (s *Server) learnedView(cfg config.Config, st autocompact.State) learnedView {
 	c := cfg.PrimaryCompaction.Resolved()
 	c.Learned = st.Thresholds()
-	v := learnedView{Mode: c.Mode, Enabled: c.Enabled, Fixed: c.CompactAtTokens, Start: c.StartTokens(), Floor: c.FloorTokens, Buffer: *c.BufferPercent, Delay: c.WindowMinutes,
+	v := learnedView{Mode: c.Mode, Enabled: c.Enabled, Fixed: c.CompactAtTokens, Main: c.MainCompactAtTokens, Start: c.StartTokens(), Floor: c.FloorTokens, Buffer: *c.BufferPercent, Delay: c.WindowMinutes,
 		Days: int(autocompact.Window.Hours() / 24), Repos: []learnedRepo{}}
 	for _, r := range st.Sorted() {
 		row := learnedRepo{Repo: r}
@@ -253,10 +287,13 @@ type thresholdAnswer struct {
 	Root   string `json:"root,omitempty"`
 	// Threshold is the Compact at in force for the folder, in tokens: 0
 	// when its sessions are never compacted on their own. Source says where
-	// it comes from: learned (intelligent mode), override (the user's own
-	// for this repository), fixed (the one Compact at) or off.
+	// it comes from: main (the size of its own that main conversations have,
+	// with the one subagents have in Subagents), learned (intelligent
+	// mode), override (the user's own for this repository), fixed (the one
+	// Compact at) or off.
 	Threshold   int64  `json:"threshold"`
 	Source      string `json:"source"`
+	Subagents   int64  `json:"subagents,omitempty"`
 	Intelligent bool   `json:"intelligent"`
 	Enabled     bool   `json:"enabled"`
 	Fixed       int64  `json:"fixed"`
@@ -338,8 +375,12 @@ func (s *Server) handleThreshold(w http.ResponseWriter, r *http.Request) {
 			a.Reason = fmt.Sprintf("nothing learned for this folder yet: the starting size of %dk while it learns (range %dk to %dk)", c.StartTokens()/1000, c.FloorTokens/1000, c.CompactAtTokens/1000)
 		}
 	}
+	if c.MainCompactAtTokens > 0 && a.Source != "override" && a.Source != "off" {
+		a.Threshold, a.Subagents, a.Source = c.MainCompactAtTokens, a.Threshold, "main"
+		a.Reason = fmt.Sprintf("main conversations have their own size of %dk, and subagents %dk: %s", a.Threshold/1000, a.Subagents/1000, a.Reason)
+	}
 	if !c.Enabled {
-		a.Threshold, a.Source = 0, "off"
+		a.Threshold, a.Subagents, a.Source = 0, 0, "off"
 		a.Reason = "Pauseless Compaction is off"
 	}
 	w.Header().Set("Content-Type", "application/json")

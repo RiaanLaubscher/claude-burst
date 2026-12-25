@@ -1,8 +1,12 @@
 package router
 
 import (
+	"fmt"
+	"reflect"
 	"testing"
 	"time"
+
+	"github.com/andrewbakercloudscale/claude-burst/internal/config"
 )
 
 // 6 Oct 2026: a compacted session sending 95k also had requests on record
@@ -44,5 +48,36 @@ func TestTheConversationWithTheSummarySpeaksForTheSession(t *testing.T) {
 	}
 	if MainConversation(rows, "nobody") != nil {
 		t.Fatal("a session with no rows has none")
+	}
+}
+
+func TestASessionsConversationsLeaveOtherSessionsOut(t *testing.T) {
+	s := compactServer(t, &fakeAnthropic{context: 50_000}, config.CompactionConfig{Enabled: true, CompactAtTokens: 400_000, WarnAtPercent: 75, WindowMinutes: 60})
+	s.compaction.mu.Lock()
+	for i := range 5000 {
+		st := s.compaction.state(fmt.Sprintf("other-%d|claude-haiku-5-5|h", i))
+		st.lastContext, st.seen = 1000, time.Now()
+	}
+	for key, context := range map[string]int64{"S|claude-opus-5-5|a": 90_000, "S|claude-haiku-5-5|b": 20_000, "S2|claude-opus-5-5|a": 70_000} {
+		st := s.compaction.state(key)
+		st.lastContext, st.seen = context, time.Now()
+	}
+	s.compaction.mu.Unlock()
+
+	var want []CompactionSession
+	for _, row := range s.CompactionSessions() {
+		if row.Session == "S" {
+			want = append(want, row)
+		}
+	}
+	got := s.SessionConversations("S")
+	if len(got) != 2 || !reflect.DeepEqual(got, want) {
+		t.Fatalf("SessionConversations(S) = %+v, want the same rows as the full list: %+v", got, want)
+	}
+	if rows := s.SessionConversations("unknown"); len(rows) != 0 {
+		t.Errorf("a session never seen has %d rows, want 0", len(rows))
+	}
+	if n := testing.AllocsPerRun(5, func() { s.SessionConversations("S") }); n > 200 {
+		t.Errorf("one session's rows took %.0f allocations with 5000 other sessions on record, want at most 200", n)
 	}
 }

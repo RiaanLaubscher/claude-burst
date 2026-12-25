@@ -50,6 +50,8 @@ const (
 const (
 	missTTL = time.Minute
 	missMax = time.Hour
+
+	indexTTL = time.Second
 )
 
 type missed struct {
@@ -67,6 +69,8 @@ type Resolver struct {
 	// desktop are Claude Desktop's scratch roots (DesktopScratch).
 	desktop []string
 	now     func() time.Time
+	index   map[string]string
+	indexed time.Time
 }
 
 // New resolves against Claude Code's projects directory
@@ -135,26 +139,29 @@ func (r *Resolver) Resolve(session string) (name, root string) {
 }
 
 // transcriptPath is session's transcript in the first project directory, by
-// name, that has one, or "" when none does. It asks each project directory
-// for the one file. filepath.Glob(dir/*/session.jsonl) found the same file
-// by reading every project directory's whole listing: with 3,776
-// transcripts in 32 project directories a lookup made 4,375 allocations and
-// took 2.4ms, where this makes 207 and takes 0.12ms (BenchmarkResolveMiss).
-// os.ReadDir sorts by name as Glob did, so two directories holding the same
-// session still give the first one.
+// name, that has one, or "" when none does.
 func (r *Resolver) transcriptPath(session string) string {
-	ents, err := os.ReadDir(r.dir)
-	if err != nil {
-		return ""
+	if r.index == nil || r.now().Sub(r.indexed) >= indexTTL {
+		r.readIndex()
 	}
-	name := session + ".jsonl"
-	for _, e := range ents {
-		path := filepath.Join(r.dir, e.Name(), name)
-		if _, err := os.Stat(path); err == nil {
-			return path
+	return r.index[session]
+}
+
+func (r *Resolver) readIndex() {
+	r.index = map[string]string{}
+	projects, _ := readDir(r.dir)
+	for _, p := range projects {
+		dir := filepath.Join(r.dir, p.Name())
+		files, _ := readDir(dir)
+		for _, f := range files {
+			session, ok := strings.CutSuffix(f.Name(), ".jsonl")
+			if !ok || r.index[session] != "" {
+				continue
+			}
+			r.index[session] = filepath.Join(dir, f.Name())
 		}
 	}
-	return ""
+	r.indexed = r.now()
 }
 
 // plainID reports whether a session id can be a transcript's file name. The
@@ -238,15 +245,24 @@ func (r *Resolver) repoOf(dir string) (name, root string) {
 
 // worktreeOwner is the repository a Claude Code worktree belongs to:
 // <repo>/.claude/worktrees/<name> is where both Claude Desktop and the CLI
-// put them.
+// put them, and <repo>/.claude/.worktrees/<name> where some tools do.
 func worktreeOwner(d string) (string, bool) {
 	sep := string(filepath.Separator)
-	mark := sep + ".claude" + sep + "worktrees" + sep
-	i := strings.LastIndex(d, mark)
-	if i <= 0 || strings.Contains(d[i+len(mark):], sep) || d[i+len(mark):] == "" {
-		return "", false
+	for _, folder := range []string{"worktrees", ".worktrees"} {
+		repo, name, found := cutLast(d, sep+".claude"+sep+folder+sep)
+		if found && repo != "" && name != "" && !strings.Contains(name, sep) {
+			return repo, true
+		}
 	}
-	return d[:i], true
+	return "", false
+}
+
+func cutLast(s, sep string) (before, after string, found bool) {
+	i := strings.LastIndex(s, sep)
+	if i < 0 {
+		return s, "", false
+	}
+	return s[:i], s[i+len(sep):], true
 }
 
 // RepoOf names the repository holding the folder dir, as Resolve does for
@@ -255,6 +271,8 @@ func (r *Resolver) RepoOf(dir string) (name, root string) { return r.repoOf(file
 
 // stat is os.Stat, a variable so tests can answer as a denied folder would.
 var stat = os.Stat
+
+var readDir = os.ReadDir
 
 // The folders macOS guards with a privacy prompt ("claude-burst would like
 // to access files in your Desktop folder"). Looking for .git under them is

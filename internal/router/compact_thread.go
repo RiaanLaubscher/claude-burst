@@ -12,9 +12,25 @@ import (
 	"github.com/andrewbakercloudscale/claude-burst/internal/config"
 )
 
+func threadPathID(path string) string {
+	rest, ok := strings.CutPrefix(path, "/v1/messages/threads/")
+	id, tail, _ := strings.Cut(rest, "/")
+	if !ok || tail != "messages" {
+		return ""
+	}
+	return id
+}
+
 // threadContinues is the message id a request continues, "" when it sends
 // its own history.
-func threadContinues(top map[string]json.RawMessage) string {
+func threadContinues(in *http.Request, top map[string]json.RawMessage) string {
+	if id := threadPathID(in.URL.Path); id != "" {
+		var prev string
+		if json.Unmarshal(top["previous_message_id"], &prev) != nil || prev == "" {
+			return id
+		}
+		return prev
+	}
 	var th struct {
 		Type string `json:"type"`
 		Prev string `json:"previous_message_id"`
@@ -68,8 +84,12 @@ func (c *compactor) noteThread(msgID string, r threadResponse) {
 	c.threads[msgID] = r
 }
 
-// threadAsk is the latest time a session and model were asked for their
-// history (askForHistory).
+func askKey(in *http.Request, prefix string) string {
+	return prefix + in.Header.Get("x-claude-code-agent-id")
+}
+
+// threadAsk is the latest time a conversation was asked for its history
+// (askForHistory).
 type threadAsk struct {
 	at   time.Time
 	prev string // the response the refused request continued
@@ -126,6 +146,8 @@ func (s *Server) applyThreadRequest(in *http.Request, body []byte, msgs []json.R
 	st := s.compaction.state(key)
 	st.seen = now
 	st.thread = true
+	st.agent = !mainConversation(in)
+	st.asker = askKey(in, prefix)
 	// The thread's own size: Claude Code's side requests send the same
 	// conversation whole, compacted, and their responses report that size.
 	// On 6 Oct 2026 a panel read "115k, compacted" over a thread at 408k.
@@ -138,7 +160,7 @@ func (s *Server) applyThreadRequest(in *http.Request, body []byte, msgs []json.R
 		ci.removedMsgs, ci.removedBytes = from.removedMsgs, from.removedBytes
 	}
 	behind := from.key != "" && st.summary != "" && st.swapAt > 0 && from.summary != st.hash
-	ask := s.compaction.asks[prefix]
+	ask := s.compaction.asks[st.asker]
 	window := time.Duration(cfg.WindowMinutes) * time.Minute
 	gap, why := time.Duration(0), ""
 	switch {
@@ -156,7 +178,7 @@ func (s *Server) applyThreadRequest(in *http.Request, body []byte, msgs []json.R
 		gap, why = askToSwapGap, "its summary is ready to swap in"
 	case st.next == "" && st.lastContext >= cfg.CompactAtTokens && (st.startedAt.IsZero() || now.Sub(st.startedAt) >= window):
 		gap, why = askToStartGap, fmt.Sprintf("it holds %dk, over its limit of %dk", st.lastContext/1000, cfg.CompactAtTokens/1000)
-	case wanted != "":
+	case wanted != "" && !st.agent:
 		// /burst-prune and /burst-dump: what was removed is still in the
 		// history the API holds, and the inspector has only what was last
 		// sent whole.
@@ -169,18 +191,21 @@ func (s *Server) applyThreadRequest(in *http.Request, body []byte, msgs []json.R
 		if s.compaction.asks == nil {
 			s.compaction.asks = map[string]*threadAsk{}
 		}
-		s.compaction.asks[prefix] = &threadAsk{at: now, prev: prev, context: st.lastContext}
+		ask = &threadAsk{at: now, prev: prev, context: st.lastContext}
+		s.compaction.asks[st.asker] = ask
 		if strings.HasPrefix(key, prefix+"thread-") {
-			s.compaction.asks[prefix].orphan = key
+			ask.orphan = key
 		}
 		ci.replay = why
 		// Whatever the reason, the history that comes back serves the
 		// inspector too.
-		s.inspect.asked(sid)
+		if !st.agent {
+			s.inspect.asked(sid)
+		}
 		if behind {
 			// What comes back is sent with the summary: its size is not
 			// known until the response, and the thread's is no longer it.
-			s.compaction.asks[prefix].context, st.lastContext = 0, 0
+			ask.context, st.lastContext = 0, 0
 		}
 	}
 	release()

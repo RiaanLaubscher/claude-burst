@@ -97,6 +97,7 @@ type Server struct {
 	// with no ResponseHeaderTimeout, for long-polling control-plane requests.
 	passthroughClient *http.Client
 	metrics           *metrics.Writer
+	traffic           *metrics.Writer
 	statePath         string
 	state             State
 	mu                sync.RWMutex
@@ -268,6 +269,10 @@ func (s *Server) InFlight() int64 { return s.inflight.Load() }
 
 func isInference(path string) bool {
 	return strings.HasPrefix(path, "/v1/messages")
+}
+
+func isMessages(path string) bool {
+	return path == "/v1/messages" || threadPathID(path) != ""
 }
 
 func (s *Server) handle(w http.ResponseWriter, r *http.Request) {

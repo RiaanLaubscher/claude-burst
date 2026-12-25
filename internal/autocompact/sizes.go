@@ -26,6 +26,8 @@ type SizeChange struct {
 	Source string `json:"source,omitempty"`
 }
 
+const mainRoot = "main"
+
 // Sizes is every change on record, oldest first for each root.
 type Sizes struct {
 	byRoot map[string][]SizeChange
@@ -68,7 +70,7 @@ func (s Sizes) Len() int {
 func (s Sizes) Roots() []string {
 	var out []string
 	for root := range s.byRoot {
-		if root != "" {
+		if root != "" && root != mainRoot {
 			out = append(out, root)
 		}
 	}
@@ -88,11 +90,28 @@ func last(l []SizeChange, at time.Time) (SizeChange, bool) {
 // own where it had one on record by then, else the one every repository
 // without its own had. False when the record does not go back that far.
 func (s Sizes) At(root string, at time.Time) (int64, bool) {
-	if c, ok := last(s.byRoot[root], at); ok {
-		return c.At, true
-	}
-	c, ok := last(s.byRoot[""], at)
+	c, ok := s.inForce(root, at)
 	return c.At, ok
+}
+
+func (s Sizes) inForce(root string, at time.Time) (SizeChange, bool) {
+	if c, ok := last(s.byRoot[root], at); ok {
+		return c, true
+	}
+	return last(s.byRoot[""], at)
+}
+
+func userSet(c SizeChange) bool { return c.Source == "override" || c.Source == "off" }
+
+func (s Sizes) MainAt(root string, at time.Time) (int64, bool) {
+	own, ok := s.inForce(root, at)
+	if ok && userSet(own) {
+		return own.At, true
+	}
+	if m, set := last(s.byRoot[mainRoot], at); set && m.At > 0 {
+		return m.At, true
+	}
+	return own.At, ok
 }
 
 // Snapshot is a copy that later Records do not change.
@@ -123,7 +142,7 @@ func (s *Sizes) Record(path string, now time.Time, inForce map[string]SizeChange
 		c.Root, c.Time = root, now
 		// "" sorts first, so a repository on the size the rest have is
 		// compared with the rest's new one.
-		if cur, ok := s.At(root, now); ok && cur == c.At {
+		if cur, ok := s.inForce(root, now); ok && cur.At == c.At && (c.Source == "" || userSet(cur) == userSet(c)) {
 			continue
 		}
 		s.byRoot[root] = append(s.byRoot[root], c)
@@ -134,14 +153,34 @@ func (s *Sizes) Record(path string, now time.Time, inForce map[string]SizeChange
 		lines = append(append(lines, b...), '\n')
 		n++
 	}
+	return n, appendLines(path, lines)
+}
+
+func (s *Sizes) RecordMain(path string, now time.Time, at int64) (int, error) {
+	if s.byRoot == nil {
+		s.byRoot = map[string][]SizeChange{}
+	}
+	if cur, _ := last(s.byRoot[mainRoot], now); cur.At == at {
+		return 0, nil
+	}
+	c := SizeChange{Time: now, Root: mainRoot, At: at, Source: "main"}
+	s.byRoot[mainRoot] = append(s.byRoot[mainRoot], c)
+	b, err := json.Marshal(c)
+	if err != nil {
+		return 1, err
+	}
+	return 1, appendLines(path, append(b, '\n'))
+}
+
+func appendLines(path string, lines []byte) error {
 	if path == "" || len(lines) == 0 {
-		return n, nil
+		return nil
 	}
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
-		return n, err
+		return err
 	}
 	defer f.Close()
 	_, err = f.Write(lines)
-	return n, err
+	return err
 }

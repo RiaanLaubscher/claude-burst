@@ -101,6 +101,9 @@ func TestResolveNamesDesktopScratchAndWorktrees(t *testing.T) {
 	if name, root := r.Resolve("top"); name != "shop" || root != repoDir {
 		t.Errorf("repo = %q %q", name, root)
 	}
+	if main, ok := worktreeOwner("/x/.claude/.worktrees/y"); !ok || main != "/x" {
+		t.Errorf("a worktree in .claude/.worktrees belongs to %q %v, want /x", main, ok)
+	}
 	// A folder merely named "worktrees" elsewhere is not one of Claude Code's.
 	if _, ok := worktreeOwner("/x/worktrees/y"); ok {
 		t.Error("worktreeOwner matched a plain worktrees folder")

@@ -1623,7 +1623,11 @@ func TestNonStreamingResponseRecordsUsage(t *testing.T) {
 			if rr.Code != http.StatusOK || rr.Body.String() != tc.body {
 				t.Fatalf("body must be relayed unchanged: status=%d body=%s", rr.Code, rr.Body.String())
 			}
-			b, err := os.ReadFile(metricsPath)
+			recorded := metricsPath
+			if tc.path != "/v1/messages" {
+				recorded = metrics.TrafficPath(metricsPath)
+			}
+			b, err := os.ReadFile(recorded)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -300,15 +300,16 @@ func (t *twin) step(s *strategySession, e Event, ctx int64, swap bool) StrategyC
 // under each size of the sweep. repoOf names a session's repository and its
 // root; nil files every session under one row.
 func CompactionStrategiesSince(path string, since time.Time, fixedAt int64, delay time.Duration, repoOf func(session string) (name, root string)) (Strategies, error) {
-	return CompactionStrategiesTracked(path, since, fixedAt, delay, repoOf, nil)
+	return CompactionStrategiesTracked(path, since, fixedAt, delay, repoOf, nil, nil)
 }
 
 // CompactionStrategiesTracked is CompactionStrategiesSince with the replay
 // checked against what happened (Track). sizeAt is the Compact at that was
-// in force for the repository at root at a time: 0 for never, and false
+// in force for the repository at root at a time, for a main conversation
+// or a subagent: 0 for never, and false
 // when none is on record that far back, which leaves the request out of the
-// track. nil is no track.
-func CompactionStrategiesTracked(path string, since time.Time, fixedAt int64, delay time.Duration, repoOf func(session string) (name, root string), sizeAt func(root string, at time.Time) (int64, bool)) (Strategies, error) {
+// track. nil is no track. keep picks the requests replayed, nil for all.
+func CompactionStrategiesTracked(path string, since time.Time, fixedAt int64, delay time.Duration, repoOf func(session string) (name, root string), sizeAt func(root string, main bool, at time.Time) (int64, bool), keep func(Event) bool) (Strategies, error) {
 	st := Strategies{FixedAt: fixedAt, DefaultAt: claudeCodeTrigger}
 	if fixedAt <= 0 || fixedAt > claudeCodeTrigger {
 		st.FixedAt = claudeCodeTrigger
@@ -381,7 +382,7 @@ func CompactionStrategiesTracked(path string, since time.Time, fixedAt int64, de
 		if _, in := inWindow(e); !in || sizeAt == nil {
 			return 0, false
 		}
-		at, known := sizeAt(repoFor(e.SessionID).Path, e.Time)
+		at, known := sizeAt(repoFor(e.SessionID).Path, !SubagentRequest(e), e.Time)
 		if at <= 0 || at > claudeCodeTrigger {
 			at = claudeCodeTrigger // never: what Claude Code does alone
 		}
@@ -414,7 +415,7 @@ func CompactionStrategiesTracked(path string, since time.Time, fixedAt int64, de
 	sizesBuf := make([]StrategyCost, len(st.Sizes))
 	for _, f := range historyFiles(path, since) {
 		err := scanEvents(f, func(e Event) {
-			if e.Slot != "primary" || !ok(e) || e.SessionID == "" {
+			if e.Slot != "primary" || !ok(e) || e.SessionID == "" || (keep != nil && !keep(e)) {
 				return
 			}
 			// A session's subagents share its id and model, and their

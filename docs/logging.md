@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md)
 
-Claude Burst's two main logs are under `~/.config/claude-burst/`: `claude-burst.log` (text) and `metrics.jsonl` (one record a request). Both rotate, so the pair is really up to 20 `claude-burst.log[.N]` files and 6 `metrics.jsonl[.N]` files, and both are metadata-only: **prompts, source code, tool inputs and model outputs are never written to the logs.** The proxy necessarily handles the request body in memory so it can replay a rejected request to the secondary, but it does not persist it. [Every file it writes](#every-file-and-its-limit) is listed below.
+Claude Burst's two main logs are under `~/.config/claude-burst/`: `claude-burst.log` (text) and `metrics.jsonl` (one record a model request; every other call is in `metrics.traffic.jsonl`). Both rotate, so the pair is really up to 20 `claude-burst.log[.N]` files and 6 `metrics.jsonl[.N]` files, and both are metadata-only: **prompts, source code, tool inputs and model outputs are never written to the logs.** The proxy necessarily handles the request body in memory so it can replay a rejected request to the secondary, but it does not persist it. [Every file it writes](#every-file-and-its-limit) is listed below.
 
 Two things enforce "metadata-only" where text from outside could get in:
 
@@ -17,6 +17,8 @@ Three features do keep conversation-derived content on disk, each because it is 
 - **Session coordination** logs file paths and session ids, not file contents, to `~/.config/claude-burst/coord/coord.log`. See [Session coordination](coordination.md).
 
 ## `metrics.jsonl` - structured, one line per request
+
+Model requests only. Telemetry, Remote Control heartbeats and token counts have the same record in `metrics.traffic.jsonl`: they were 71% of the lines, and pushed the model requests the compaction learner reads out of the log after a day and a half. The dashboard reads both. A log written before the split holds both kinds until it rotates out.
 
 (Also note the model fields: `model` is what **served** the request and drives cost;
 `requested_model` is what Claude Code asked for. They differ exactly when a remapping
@@ -78,7 +80,8 @@ All under `~/.config/claude-burst/` unless a path is given.
 | File | What | Limit |
 |---|---|---|
 | `claude-burst.log` | The gateway's text log | 20 files of 10MB |
-| `metrics.jsonl` | One record a request | 6 files of 10MB |
+| `metrics.jsonl` | One record a model request | 6 files of 10MB |
+| `metrics.traffic.jsonl` | One record of every other call: telemetry, Remote Control heartbeats, token counts | 6 files of 10MB |
 | `codex-metrics.jsonl` | One record a Codex turn | 6 files of 10MB |
 | `audit.jsonl` | Alerts shown and actions taken | 2MB and one older file |
 | `launchd.err.log`, `launchd.out.log` | The gateway's stderr and stdout: TLS handshake errors, a crash's stack | Cut back to the last 1MB at a start once over 4MB; `launchd.err.log` also while the gateway runs |

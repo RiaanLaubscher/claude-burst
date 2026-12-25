@@ -176,7 +176,7 @@ func TestTheReplayIsCheckedAgainstWhatHappenedFromTheFirstSizeOnRecord(t *testin
 		}
 		return "off", "/r/off"
 	}
-	st, err := CompactionStrategiesTracked(p, at, 300_000, 0, repoOf, func(root string, when time.Time) (int64, bool) {
+	st, err := CompactionStrategiesTracked(p, at, 300_000, 0, repoOf, func(root string, _ bool, when time.Time) (int64, bool) {
 		if when.Before(from) {
 			return 0, false
 		}
@@ -184,7 +184,7 @@ func TestTheReplayIsCheckedAgainstWhatHappenedFromTheFirstSizeOnRecord(t *testin
 			return 0, true
 		}
 		return 250_000, true
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

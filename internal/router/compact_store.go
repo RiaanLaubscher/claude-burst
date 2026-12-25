@@ -65,19 +65,23 @@ type compactor struct {
 	// newFirstLogged is when a session and model's latest "new first
 	// message" line was logged, to keep it to one a minute.
 	newFirstLogged map[string]time.Time
+	// firstSwept is when firstRaw was last let go from the conversations
+	// that have gone quiet (dropFirstRaw).
+	firstSwept time.Time
 	// threads is which conversation each response belongs to, by its
 	// message id, for the request that continues it (threadOf); threadIDs
 	// is the order they came in, to forget the oldest.
 	threads   map[string]threadResponse
 	threadIDs []string
-	// asks is the latest request for its history made to each session and
-	// model, by session id + "|" + model + "|".
+	// asks is the latest request for its history made to each conversation,
+	// by session id + "|" + model + "|" + subagent id (askKey).
 	asks map[string]*threadAsk
 	// midTurnOff: the API rejected a mid-turn swap, so none are tried again
 	// until the settings are saved again (SetCompaction). One rejection is
 	// taken as the API's answer: retrying each turn would cost a wasted
 	// round trip every time to learn the same thing.
-	midTurnOff bool
+	midTurnOff   bool
+	smallChecked time.Time
 }
 
 func newCompactor(c config.CompactionConfig, path string, logger *log.Logger) *compactor {
@@ -96,6 +100,7 @@ func newCompactor(c config.CompactionConfig, path string, logger *log.Logger) *c
 type savedCompaction struct {
 	MaskedUnder string    `json:"masked_under,omitempty"`
 	LastContext int64     `json:"last_context"`
+	Agent       bool      `json:"agent,omitempty"`
 	WarnedAt    time.Time `json:"warned_at"`
 	StartedAt   time.Time `json:"started_at"`
 	Pending     bool      `json:"pending,omitempty"`
@@ -155,7 +160,7 @@ func (c *compactor) load() {
 		return
 	}
 	for k, v := range saved {
-		st := &compactState{lastContext: v.LastContext, warnedAt: v.WarnedAt, startedAt: v.StartedAt,
+		st := &compactState{lastContext: v.LastContext, agent: v.Agent, warnedAt: v.WarnedAt, startedAt: v.StartedAt,
 			summary: v.Summary, p0: v.P0, hash: v.Hash, swapAt: v.SwapAt,
 			next: v.Next, nextP0: v.NextP0, nextHash: v.NextHash, nextTightP0: v.NextTightP0, nextTightHash: v.NextTightHash, seen: v.Seen,
 			notices: v.Notices, swappedFrom: v.SwappedFrom, swappedMsgs: v.SwappedMsgs, exposureWarned: v.ExposureWarned, hand: v.Hand,
@@ -200,7 +205,7 @@ func (c *compactor) save() {
 			delete(c.sessions, k)
 			continue
 		}
-		out[k] = savedCompaction{LastContext: st.lastContext, WarnedAt: st.warnedAt, StartedAt: st.startedAt, Pending: st.pending,
+		out[k] = savedCompaction{LastContext: st.lastContext, Agent: st.agent, WarnedAt: st.warnedAt, StartedAt: st.startedAt, Pending: st.pending,
 			Summary: st.summary, P0: st.p0, Hash: st.hash, SwapAt: st.swapAt,
 			Next: st.next, NextP0: st.nextP0, NextHash: st.nextHash, NextTightP0: st.nextTightP0, NextTightHash: st.nextTightHash, Seen: st.seen,
 			Notices: st.notices, SwappedFrom: st.swappedFrom, SwappedMsgs: st.swappedMsgs, ExposureWarned: st.exposureWarned, Hand: st.hand, Tail: st.tail, MaskedUnder: st.maskedUnder,
@@ -497,7 +502,8 @@ func (s *Server) CompactionOutcomesPath() string { return s.compaction.outcomes 
 // short append.
 func (c *compactor) outcome(key, kind string) {
 	sid, _, _ := strings.Cut(key, "|")
-	if err := autocompact.AppendOutcome(c.outcomes, autocompact.Outcome{Time: time.Now(), Session: sid, Kind: kind}); err != nil {
+	st := c.sessions[key]
+	if err := autocompact.AppendOutcome(c.outcomes, autocompact.Outcome{Time: time.Now(), Session: sid, Kind: kind, Agent: st != nil && st.agent}); err != nil {
 		c.logger.Printf("compaction outcome not logged: %v", err)
 	}
 }
@@ -508,4 +514,24 @@ func compactionStatePath(statePath string) string {
 		return ""
 	}
 	return filepath.Join(filepath.Dir(statePath), "compaction-state.json")
+}
+
+// firstRawKeep is how long a quiet conversation keeps its first message.
+// firstRaw only says, in a log line, what changed in it; 2,124 states held
+// 68 MB of first messages for their 48 hours on 22 Dec 2026, on a Mac
+// swapping hard.
+const firstRawKeep = 10 * time.Minute
+
+// dropFirstRaw lets go of the first message of every conversation not seen
+// for firstRawKeep, at most once a minute.
+func (c *compactor) dropFirstRaw(now time.Time) {
+	if now.Sub(c.firstSwept) < time.Minute {
+		return
+	}
+	c.firstSwept = now
+	for _, st := range c.sessions {
+		if st.firstRaw != nil && now.Sub(st.seen) > firstRawKeep {
+			st.firstRaw = nil
+		}
+	}
 }

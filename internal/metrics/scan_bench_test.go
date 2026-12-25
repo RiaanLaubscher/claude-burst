@@ -180,7 +180,7 @@ func BenchmarkCompactionStrategies(b *testing.B) {
 	path := benchHistory(b)
 	since := time.Now().Add(-30 * 24 * time.Hour)
 	run := func() {
-		if _, err := CompactionStrategiesTracked(path, since, 500_000, 5*time.Minute, benchRepoOf, nil); err != nil {
+		if _, err := CompactionStrategiesTracked(path, since, 500_000, 5*time.Minute, benchRepoOf, nil, nil); err != nil {
 			b.Fatal(err)
 		}
 	}

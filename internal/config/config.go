@@ -65,8 +65,9 @@ type PruneConfig struct {
 // below: compact at 300k tokens of context, warn at 80% of that, and compact
 // any one session at most once per 30 minutes.
 type CompactionConfig struct {
-	Enabled         bool  `json:"enabled,omitempty"`
-	CompactAtTokens int64 `json:"compact_at_tokens,omitempty"`
+	Enabled             bool  `json:"enabled,omitempty"`
+	CompactAtTokens     int64 `json:"compact_at_tokens,omitempty"`
+	MainCompactAtTokens int64 `json:"main_compact_at_tokens,omitempty"`
 	// WarnAtPercent is the warning as a percentage of CompactAtTokens, so
 	// moving the threshold moves the warning with it.
 	WarnAtPercent int `json:"warn_at_percent,omitempty"`
@@ -171,6 +172,16 @@ func (c CompactionConfig) ForRepo(root string) (CompactionConfig, *RepoCompactio
 		return c, &RepoCompaction{Repo: root, CompactAtTokens: at, Learned: true}
 	}
 	return c.unlearned(), nil
+}
+
+func (c CompactionConfig) ForConversation(root string, main bool) (CompactionConfig, *RepoCompaction) {
+	res, o := c.ForRepo(root)
+	if !main || c.MainCompactAtTokens <= 0 || (o != nil && !o.Learned) {
+		return res, o
+	}
+	res.CompactAtTokens = c.MainCompactAtTokens
+	res.WarnAtTokens = res.warnAt(c.MainCompactAtTokens)
+	return res, nil
 }
 
 // StartTokens is the size a repository compacts at in the intelligent mode
@@ -877,10 +888,13 @@ func Default() Config {
 		// pricing note in README. Anyone billing against Bedrock should
 		// verify these against the AWS price list.
 		Pricing: map[string]ModelPrice{
-			// Fable 5.1, Opus 5.5 and Sonnet 5.5 cache reads are listed prices
-			// ($0.25, $0.20 and $0.10/MTok), under the 0.1x-of-input default
+			// Fable 5.2 and 5.1, Opus 5.6 and 5.5 and Sonnet 5.6 and 5.5 cache
+			// reads are listed prices ($0.20, $0.25, $0.20 and $0.10/MTok), under the 0.1x-of-input default
 			// CacheRates uses. Haiku 5.5 is priced by prompt length: these
 			// rates up to 100,000 tokens, five times them over that.
+			"claude-fable-5-2":                                {InputPerMTok: 8, OutputPerMTok: 40, CacheReadPerMTok: 0.20},
+			"claude-opus-5-6":                                 {InputPerMTok: 4, OutputPerMTok: 20, CacheReadPerMTok: 0.20},
+			"claude-sonnet-5-6":                               {InputPerMTok: 2, OutputPerMTok: 10, CacheReadPerMTok: 0.10},
 			"claude-fable-5-1":                                {InputPerMTok: 10, OutputPerMTok: 50, CacheReadPerMTok: 0.25},
 			"claude-opus-5-5":                                 {InputPerMTok: 4, OutputPerMTok: 20, CacheReadPerMTok: 0.20},
 			"claude-sonnet-5-5":                               {InputPerMTok: 2, OutputPerMTok: 10, CacheReadPerMTok: 0.10},

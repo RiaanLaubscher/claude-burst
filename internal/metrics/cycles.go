@@ -93,6 +93,12 @@ const (
 // CompactionRunsSince returns every run with a request at or after since,
 // oldest first, and the summary calls that failed.
 func CompactionRunsSince(path string, since time.Time) ([]CompactionRun, []SummaryFailure, error) {
+	return CompactionRunsOf(path, since, func(e Event) bool { return !SubagentRequest(e) })
+}
+
+func SubagentRequest(e Event) bool { return e.AgentID != "" }
+
+func CompactionRunsOf(path string, since time.Time, keep func(Event) bool) ([]CompactionRun, []SummaryFailure, error) {
 	var runs []CompactionRun
 	var failures []SummaryFailure
 	states := map[string]*runState{}
@@ -108,10 +114,10 @@ func CompactionRunsSince(path string, since time.Time) ([]CompactionRun, []Summa
 	}
 	for _, f := range historyFiles(path, since) {
 		err := scanEvents(f, func(e Event) {
-			if e.Time.Before(since) || e.Slot != "primary" || e.SessionID == "" || e.AgentID != "" {
+			if e.Time.Before(since) || e.Slot != "primary" || e.SessionID == "" || !keep(e) {
 				return
 			}
-			key := e.SessionID + "|" + e.Model
+			key := e.SessionID + "|" + e.AgentID + "|" + e.Model
 			st := states[key]
 			if st == nil {
 				st = &runState{}

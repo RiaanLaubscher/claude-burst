@@ -76,16 +76,20 @@ func (s *Server) lastUnread(sid string) time.Time {
 	return s.sent.unread[sid]
 }
 
+func mainConversation(in *http.Request) bool {
+	return in.Header.Get("x-claude-code-agent-id") == ""
+}
+
 // watchSent holds a primary reply's context against the session's limit.
 func (s *Server) watchSent(in *http.Request, tok tokenUsage) {
 	sid := in.Header.Get("x-claude-code-session-id")
 	ctxTokens := tok.input + tok.cacheRead + tok.cacheWrite
-	if sid == "" || ctxTokens <= 0 || in.URL.Path != "/v1/messages" || s.compaction == nil {
+	if sid == "" || ctxTokens <= 0 || !isMessages(in.URL.Path) || s.compaction == nil {
 		return
 	}
 	_, root := s.repos.Resolve(sid)
 	s.compaction.mu.Lock()
-	cfg, override := s.compaction.cfg.ForRepo(root)
+	cfg, override := s.compaction.cfg.ForConversation(root, mainConversation(in))
 	s.compaction.mu.Unlock()
 	if !cfg.Enabled || (override != nil && override.Off) || cfg.CompactAtTokens <= 0 {
 		return
