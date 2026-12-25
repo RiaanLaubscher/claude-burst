@@ -1626,33 +1626,6 @@ func TestASummarySurvivesAFirstMessageThatChanges(t *testing.T) {
 	}
 }
 
-func TestAnIdleSessionsFirstMessageIsNotKept(t *testing.T) {
-	for name, tc := range map[string]struct {
-		idle time.Duration
-		kept bool
-	}{
-		"seen a minute ago":        {idle: time.Minute, kept: true},
-		"idle just under the ttl":  {idle: firstRawTTL - time.Minute, kept: true},
-		"idle longer than the ttl": {idle: firstRawTTL + time.Minute, kept: false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			s := compactServer(t, &fakeAnthropic{context: 50_000}, config.CompactionConfig{Enabled: true, CompactAtTokens: 400_000, WarnAtPercent: 75, WindowMinutes: 60})
-			send(t, s, "S", msgs(t, session)[:5])
-			s.forgetFirstMessages(time.Now().Add(tc.idle))
-			s.compaction.mu.Lock()
-			defer s.compaction.mu.Unlock()
-			if len(s.compaction.sessions) == 0 {
-				t.Fatal("the request must leave a session on record")
-			}
-			for key, st := range s.compaction.sessions {
-				if got := st.firstRaw != nil; got != tc.kept {
-					t.Errorf("session %s idle %s: first message kept = %v, want %v", key, tc.idle, got, tc.kept)
-				}
-			}
-		})
-	}
-}
-
 func TestASmallIdleSessionIsForgotten(t *testing.T) {
 	const small, floor = 20_000, 100_000
 	for name, tc := range map[string]struct {

@@ -147,21 +147,7 @@ func (s *Server) WatchIdleSessions(ctx context.Context) {
 		case <-t.C:
 			now := time.Now()
 			s.compactIdle(now)
-			s.forgetFirstMessages(now)
 			s.forgetSmallSessions(now)
-		}
-	}
-}
-
-const firstRawTTL = time.Hour
-
-func (s *Server) forgetFirstMessages(now time.Time) {
-	now = now.Round(0)
-	s.compaction.mu.Lock()
-	defer s.compaction.mu.Unlock()
-	for _, st := range s.compaction.sessions {
-		if st.firstRaw != nil && now.Sub(st.seen.Round(0)) >= firstRawTTL {
-			st.firstRaw = nil
 		}
 	}
 }
