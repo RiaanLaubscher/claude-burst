@@ -271,6 +271,10 @@ func isInference(path string) bool {
 	return strings.HasPrefix(path, "/v1/messages")
 }
 
+func isMessages(path string) bool {
+	return path == "/v1/messages" || threadPathID(path) != ""
+}
+
 func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	rid := requestIDFrom(r.Context())
 

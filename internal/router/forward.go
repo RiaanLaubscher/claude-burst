@@ -103,7 +103,7 @@ func (s *Server) clientFor(path string) *http.Client {
 // that did not ask for a stream is marked for the longer wait for response
 // headers (see slowHeaderWait); everything else goes as it always did.
 func (s *Server) send(in *http.Request, body []byte, req *http.Request) (*http.Response, error) {
-	if in.URL.Path == "/v1/messages" && !wantsStream(body) {
+	if isMessages(in.URL.Path) && !wantsStream(body) {
 		req = req.WithContext(withSlowHeaders(req.Context()))
 	}
 	return s.clientFor(in.URL.Path).Do(req)

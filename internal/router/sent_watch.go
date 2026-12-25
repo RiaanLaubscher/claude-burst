@@ -84,7 +84,7 @@ func mainConversation(in *http.Request) bool {
 func (s *Server) watchSent(in *http.Request, tok tokenUsage) {
 	sid := in.Header.Get("x-claude-code-session-id")
 	ctxTokens := tok.input + tok.cacheRead + tok.cacheWrite
-	if sid == "" || ctxTokens <= 0 || in.URL.Path != "/v1/messages" || s.compaction == nil {
+	if sid == "" || ctxTokens <= 0 || !isMessages(in.URL.Path) || s.compaction == nil {
 		return
 	}
 	_, root := s.repos.Resolve(sid)

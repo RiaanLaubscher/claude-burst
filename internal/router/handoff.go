@@ -226,7 +226,7 @@ func (c *compactor) handoffFiles() (dir string, files map[string][]byte) {
 		}
 	}
 	for k, st := range c.sessions {
-		if st.hand == nil || st.summary == "" || st.swapAt == 0 || st.hand.Of != handoffOf(st.summary, st.p0) {
+		if st.agent || st.hand == nil || st.summary == "" || st.swapAt == 0 || st.hand.Of != handoffOf(st.summary, st.p0) {
 			continue
 		}
 		sid, _, _ := strings.Cut(k, "|")
@@ -239,8 +239,7 @@ func (c *compactor) handoffFiles() (dir string, files map[string][]byte) {
 		if st.rawContext > 0 {
 			st.hand.Raw = st.rawContext
 		}
-		// A session's subagents share its id. The main conversation is the
-		// one whose summary covers the most.
+		// The main conversation is the one whose summary covers the most.
 		if b := best[sid]; b == nil || st.hand.Messages > b.Messages {
 			best[sid] = st.hand
 		}

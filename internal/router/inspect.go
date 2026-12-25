@@ -92,7 +92,7 @@ func (s *Server) captureForInspect(r *http.Request, body []byte) {
 	st := s.inspect
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if ci.thread || top.Thread.Type == "continue" {
+	if ci.thread || top.Thread.Type == "continue" || threadPathID(r.URL.Path) != "" {
 		// With no whole request on record (the gateway restarted under the
 		// session) it is still noted: otherwise a smaller conversation sent
 		// whole, one of the session's own helpers, would stand for it.

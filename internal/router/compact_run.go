@@ -25,6 +25,7 @@ const minSummarisedShare = 0.30
 type compactState struct {
 	lastContext int64
 	agent       bool
+	asker       string
 	warnedAt    time.Time
 	startedAt   time.Time // last compaction started; the window runs from here
 	skippedAt   time.Time // last "nothing to summarise" log line, to keep it to one per window
@@ -393,7 +394,11 @@ const maxNotices = 5
 
 // notice queues a line for the session's next prompt. Caller holds mu.
 func (st *compactState) notice(format string, a ...any) {
-	st.notices = append(st.notices, "\u26a1 Burst compaction: "+fmt.Sprintf(format, a...))
+	label := "\u26a1 Burst compaction: "
+	if st.agent {
+		label = "\u26a1 Burst compaction (subagent): "
+	}
+	st.notices = append(st.notices, label+fmt.Sprintf(format, a...))
 	if len(st.notices) > maxNotices {
 		st.notices = st.notices[len(st.notices)-maxNotices:]
 	}
@@ -496,7 +501,7 @@ func (s *Server) applyCompaction(in *http.Request, body []byte) ([]byte, *http.R
 	// The first message tells them apart.
 	prefix := sid + "|" + requestModel(body) + "|"
 	key := prefix + conversationID(msgs[0])
-	if prev := threadContinues(top); prev != "" {
+	if prev := threadContinues(in, top); prev != "" {
 		_, root := s.repos.Resolve(sid)
 		cfg, _ := cfg.ForConversation(root, mainConversation(in))
 		return s.applyThreadRequest(in, body, msgs, cfg, prefix, prev)
@@ -540,14 +545,16 @@ func (s *Server) applyCompaction(in *http.Request, body []byte) ([]byte, *http.R
 	st.seen = now
 	st.thread = false
 	st.agent = !mainConversation(in)
+	st.asker = askKey(in, prefix)
+	ask := s.compaction.asks[st.asker]
 	// The history Burst asked for, under a conversation nobody has measured:
 	// it is the thread's, so it holds what the thread held. Once, and only
 	// for a history long enough to be the conversation and not a subagent
 	// starting in the same minute.
-	if ask := s.compaction.asks[prefix]; ask != nil && len(msgs) >= longHistory {
+	if ask != nil && len(msgs) >= longHistory {
 		ask.answered = true
 	}
-	if ask := s.compaction.asks[prefix]; ask != nil && ask.context > 0 && len(msgs) >= longHistory {
+	if ask != nil && ask.context > 0 && len(msgs) >= longHistory {
 		if st.lastContext == 0 && st.summary == "" && now.Sub(ask.at) < time.Minute {
 			st.lastContext = ask.context
 		}
@@ -556,7 +563,7 @@ func (s *Server) applyCompaction(in *http.Request, body []byte) ([]byte, *http.R
 	// The thread known only by its last response is this conversation now.
 	// Left on record, on 6 Oct 2026 it kept the panel at "422k, over
 	// threshold" over a session whose history had come back and gone at 116k.
-	if ask := s.compaction.asks[prefix]; ask != nil && ask.orphan != "" && ask.orphan != key && len(msgs) >= longHistory && now.Sub(ask.at) < time.Minute {
+	if ask != nil && ask.orphan != "" && ask.orphan != key && len(msgs) >= longHistory && now.Sub(ask.at) < time.Minute {
 		delete(s.compaction.sessions, ask.orphan)
 		ask.orphan = ""
 	}
@@ -747,10 +754,11 @@ func (s *Server) applyCompaction(in *http.Request, body []byte) ([]byte, *http.R
 	// one at 410k said "compaction soon" four times and never compacted.
 	// The one seen live on 2026-10-04 was 2 user messages and no reply
 	// ("2 messages, 2 prompts"), so a history no turn has answered yet
-	// counts as one prompt too.
-	oneShot := len(bounds) <= 1 || !hasAssistant(msgs)
+	// counts as one prompt too. A subagent has only its brief, however
+	// long it works, so one prompt with replies after it is no side call.
+	oneShot := !hasAssistant(msgs) || len(bounds) <= 1 && !st.agent
 	st.idle = nil
-	if !oneShot && !cfg.NoIdleCompaction {
+	if !oneShot && !cfg.NoIdleCompaction && len(bounds) > 1 {
 		st.keepForIdle(in, top, body, msgs, cfg.FloorTokens, limit)
 	}
 	if !oneShot && st.lastContext >= cfg.WarnAtTokens && (st.warnedAt.IsZero() || now.Sub(st.warnedAt) >= window) {
@@ -840,8 +848,7 @@ func (s *Server) applyCompaction(in *http.Request, body []byte) ([]byte, *http.R
 	if len(bounds) > 0 {
 		turnStart = bounds[len(bounds)-1]
 	}
-	midTurn := !fresh && nextCut > 0 && cfg.MidTurn && !s.compaction.midTurnOff &&
-		turnStart > 0
+	midTurn := !fresh && nextCut > 0 && cfg.MidTurn && !s.compaction.midTurnOff
 	if nextCut > 0 && (fresh || midTurn) {
 		if midTurn {
 			st.undo = &swapUndo{summary: st.summary, hash: st.hash, p0: st.p0, swapAt: st.swapAt, marks: st.marks,

@@ -73,8 +73,8 @@ type compactor struct {
 	// is the order they came in, to forget the oldest.
 	threads   map[string]threadResponse
 	threadIDs []string
-	// asks is the latest request for its history made to each session and
-	// model, by session id + "|" + model + "|".
+	// asks is the latest request for its history made to each conversation,
+	// by session id + "|" + model + "|" + subagent id (askKey).
 	asks map[string]*threadAsk
 	// midTurnOff: the API rejected a mid-turn swap, so none are tried again
 	// until the settings are saved again (SetCompaction). One rejection is

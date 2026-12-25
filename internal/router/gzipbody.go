@@ -84,7 +84,7 @@ func gzipForUpstream(body []byte) ([]byte, error) {
 // times, and nobody was told. Once a session an hour, so it is seen and
 // does not repeat on every turn.
 func (s *Server) alertUnreadable(r *http.Request, body []byte, rid string) {
-	if r.URL.Path != "/v1/messages" || len(body) == 0 || requestModel(body) != "" {
+	if !isMessages(r.URL.Path) || len(body) == 0 || requestModel(body) != "" {
 		return
 	}
 	sid := r.Header.Get("x-claude-code-session-id")

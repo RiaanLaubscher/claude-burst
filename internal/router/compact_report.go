@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -255,6 +256,7 @@ type CompactionSession struct {
 	// the history is the API's to hold.
 	Seen   time.Time `json:"seen"`
 	Thread bool      `json:"thread,omitempty"`
+	Agent  bool      `json:"agent,omitempty"`
 	// Repo is the session's repository, and CompactAt the limit that applies
 	// to it: 0 when compaction is off for that repository. Override says
 	// the limit is the repository's own, not the default.
@@ -338,7 +340,7 @@ func (s *Server) compactionRows(prefix string) []CompactionSession {
 			state = "compacted"
 		case st.summary != "":
 			state = "summary ready, applies at next prompt"
-		case st.thread && st.lastContext >= cfg.CompactAtTokens && s.compaction.asks[sid+"|"+model+"|"] != nil && s.compaction.asks[sid+"|"+model+"|"].deaf:
+		case st.thread && st.lastContext >= cfg.CompactAtTokens && s.compaction.asks[st.asker] != nil && s.compaction.asks[st.asker].deaf:
 			state = "over threshold, compacts when Claude Code next sends its whole history"
 		case st.lastContext >= cfg.CompactAtTokens && !st.startedAt.IsZero() && time.Since(st.startedAt) < time.Duration(cfg.WindowMinutes)*time.Minute:
 			state = "over threshold, next compaction after " + st.startedAt.Add(time.Duration(cfg.WindowMinutes)*time.Minute).Format("15:04")
@@ -349,7 +351,7 @@ func (s *Server) compactionRows(prefix string) []CompactionSession {
 		case st.lastContext >= cfg.WarnAtTokens:
 			state = "warning"
 		}
-		cs := CompactionSession{Session: sid, Model: model, Context: st.lastContext, State: state, Summarised: st.p0, Seen: st.seen, Thread: st.thread,
+		cs := CompactionSession{Session: sid, Model: model, Context: st.lastContext, State: state, Summarised: st.p0, Seen: st.seen, Thread: st.thread, Agent: st.agent,
 			Repo: repos[sid].name, RepoRoot: repos[sid].root, CompactAt: cfg.CompactAtTokens, Override: override != nil && !override.Learned, Learned: override != nil && override.Learned, Parts: st.parts, DelayMinutes: cfg.WindowMinutes}
 		if cs.Learned {
 			cs.BufferPercent = *cfg.BufferPercent
@@ -390,16 +392,17 @@ const mainConversationWindow = 30 * time.Minute
 // request" for half an hour over a session that was sending 95k: the
 // largest row was a conversation last heard of an hour before.
 func MainConversation(rows []CompactionSession, sid string) *CompactionSession {
+	hasMain := slices.ContainsFunc(rows, func(r CompactionSession) bool { return r.Session == sid && !r.Agent })
 	var newest time.Time
 	for i := range rows {
-		if rows[i].Session == sid && rows[i].Seen.After(newest) {
+		if rows[i].Session == sid && !(hasMain && rows[i].Agent) && rows[i].Seen.After(newest) {
 			newest = rows[i].Seen
 		}
 	}
 	var largest, live, thread, compacted *CompactionSession
 	for i := range rows {
 		r := &rows[i]
-		if r.Session != sid {
+		if r.Session != sid || hasMain && r.Agent {
 			continue
 		}
 		if largest == nil {
