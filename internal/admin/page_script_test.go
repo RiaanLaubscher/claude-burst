@@ -67,7 +67,7 @@ func runPageJS(t *testing.T, funcs []string, body string, into any) {
 	b.WriteString("const out = v => process.stdout.write(JSON.stringify(v));\n")
 	b.WriteString(body)
 	cmd := exec.Command(node, "-e", b.String())
-	cmd.Env = append(cmd.Environ(), "TZ=UTC")
+	cmd.Env = append(cmd.Environ(), "TZ=UTC", "LC_ALL=en_GB.UTF-8")
 	got, err := cmd.Output()
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
