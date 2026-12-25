@@ -365,7 +365,9 @@ func TestLiveKeepsTheLastGoodSettings(t *testing.T) {
 		}
 		return config.Config{}, errors.New("broken")
 	}}
-	if l.Get() != good || l.Get() != good {
+	loaded := l.Get()
+	kept := l.Get()
+	if loaded != good || kept != good {
 		t.Fatal("a config.json that stopped loading lost the settings")
 	}
 	l.Set(config.AlertsConfig{})
