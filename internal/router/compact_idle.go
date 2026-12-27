@@ -55,13 +55,7 @@ func (st *compactState) keepForIdle(in *http.Request, top map[string]json.RawMes
 	if !bytes.Contains(body, longCacheMark) {
 		return
 	}
-	own := map[string]json.RawMessage{}
-	for _, k := range []string{"model", "system", "tools", "thinking", "metadata"} {
-		if v, ok := top[k]; ok {
-			own[k] = v
-		}
-	}
-	st.idle = &idleRequest{in: in.Clone(context.Background()), top: own, msgs: msgs, floor: floor, limit: limit, at: time.Now()}
+	st.idle = &idleRequest{in: in.Clone(context.Background()), top: summaryFields(top), msgs: msgs, floor: floor, limit: limit, at: time.Now()}
 }
 
 // compactIdle starts a summary for each session that has been idle long
