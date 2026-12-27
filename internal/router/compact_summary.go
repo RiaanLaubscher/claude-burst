@@ -24,9 +24,11 @@ import (
 // model occasionally calls one instead of writing the summary.
 const compactionSummaryPrompt = "Summarize the transcript inside <summary></summary> tags. Include relevant information in the summary such that this conversation will be continued by a new context window without needing to redo work or be reprovided with relevant constraints or context. Be sure to preserve: (1) any difficulties or problems that came up, and how they were handled or resolved; (2) any possibilities, options, or approaches that were raised, tried, or set aside, and why; (3) anything that was asked for, decided, agreed, ruled out, or established as a preference, constraint, or boundary - stated exactly; (4) exactly where things stand now - what has been covered, settled, or completed so far; (5) anything still open, unresolved, promised, or expected to happen next; (6) specific details that would be hard to reconstruct - names, numbers, dates, exact wording, links or references - kept exactly. Be complete on these even at the cost of length; keep everything else concise. Weight the two voices differently: keep what the user said, asked for, shared, or established carefully and close to their own words; your own explanations and reasoning can be condensed much further, to what they concluded or produced - as long as nothing in the six items above is dropped. Do not call any tools while writing this summary, even if the conversation above was in the middle of using them: tools are unavailable here and any tool call fails. Respond with text only, beginning with <summary>."
 
-// summaryTimeout bounds one summary call: a 400k-token read plus a few
-// thousand tokens of summary.
-const summaryTimeout = 5 * time.Minute
+// summaryTimeout bounds one summary call: a 400k-token read plus up to
+// summaryMaxTokens of thinking and summary.
+const summaryTimeout = 8 * time.Minute
+
+const summaryMaxTokens = 32_000
 
 // retryAfterFailure is how soon a session tries again after a summary fails.
 // On 2026-09-30 a failure meant another hour on a 475k history.
@@ -229,15 +231,10 @@ var errSummaryCalledTool = errors.New("the model called a tool instead of writin
 // summaryCall makes one summary request and returns the summary, or, with
 // errSummaryCalledTool, the reply's content blocks.
 func (s *Server) summaryCall(ctx context.Context, in *http.Request, top map[string]json.RawMessage, messages []json.RawMessage, note string) (string, []any, error) {
-	req := map[string]json.RawMessage{}
-	for _, k := range []string{"model", "system", "tools", "thinking", "metadata"} {
-		if v, ok := top[k]; ok {
-			req[k] = v
-		}
-	}
+	req := summaryFields(top)
 	msgs, _ := json.Marshal(messages)
 	req["messages"] = msgs
-	req["max_tokens"] = json.RawMessage("16000")
+	req["max_tokens"] = json.RawMessage(strconv.Itoa(summaryMaxTokens))
 	req["stream"] = json.RawMessage("true")
 	body, err := json.Marshal(req)
 	if err != nil {
@@ -293,6 +290,35 @@ func (s *Server) summaryCall(ctx context.Context, in *http.Request, top map[stri
 		return "", nil, fmt.Errorf("empty summary (stop_reason %q)", stop)
 	}
 	return summary, nil, nil
+}
+
+func summaryFields(top map[string]json.RawMessage) map[string]json.RawMessage {
+	own := map[string]json.RawMessage{}
+	for _, k := range []string{"model", "system", "tools", "thinking", "metadata"} {
+		if v, ok := top[k]; ok {
+			own[k] = v
+		}
+	}
+	if v := withoutFormat(top["output_config"]); v != nil {
+		own["output_config"] = v
+	}
+	return own
+}
+
+func withoutFormat(outputConfig json.RawMessage) json.RawMessage {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(outputConfig, &fields) != nil {
+		return nil
+	}
+	delete(fields, "format")
+	if len(fields) == 0 {
+		return nil
+	}
+	b, err := json.Marshal(fields)
+	if err != nil {
+		return nil
+	}
+	return b
 }
 
 // afterRefusedTools returns msgs followed by the reply that called tools

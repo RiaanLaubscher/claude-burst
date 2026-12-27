@@ -821,7 +821,11 @@ func (s *Server) applyCompaction(in *http.Request, body []byte) ([]byte, *http.R
 			}
 			ctx, cancel := context.WithCancelCause(context.Background())
 			s.compaction.cancels[key] = cancel
-			go s.summarise(ctx, in.Clone(context.Background()), own, history, cut, key, p, hash, safeP, safeHash)
+			turn, alone := in.Context(), in.Clone(context.Background())
+			go func() {
+				awaitTurnAnswer(ctx, turn)
+				s.summarise(ctx, alone, own, history, cut, key, p, hash, safeP, safeHash)
+			}()
 		} else if forced {
 			s.logger.Printf("req=%s compaction skipped session=%s context=%dk: /compact-async with too little before this prompt to summarise", rid, key, st.lastContext/1000)
 			st.notice("/compact-async: too little to summarise yet")

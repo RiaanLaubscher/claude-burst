@@ -166,7 +166,9 @@ type fakeAnthropic struct {
 	toolFirst bool
 	// maxBytes refuses a request longer than this as the API does, with one
 	// token to a byte.
-	maxBytes int
+	maxBytes      int
+	summaryTokens int
+	onTurn        func(w http.ResponseWriter, r *http.Request) bool
 }
 
 func (f *fakeAnthropic) handler(w http.ResponseWriter, r *http.Request) {
@@ -186,8 +188,12 @@ func (f *fakeAnthropic) handler(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: %d tokens > %d maximum"}}`, len(b), f.maxBytes)
 		return
 	}
+	onTurn := f.onTurn
 	reject := f.rejectMidTurn && !isSummary && strings.Contains(string(b), "THE GIST") && strings.Contains(string(b), `"signature":"s3"`)
 	f.mu.Unlock()
+	if onTurn != nil && !isSummary && onTurn(w, r) {
+		return
+	}
 	if reject {
 		w.Header().Set("content-type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
@@ -212,9 +218,16 @@ func (f *fakeAnthropic) handler(w http.ResponseWriter, r *http.Request) {
 		text = fmt.Sprintf("<summary>THE GIST OF THE FIRST TASK #%d</summary>", n)
 		ctx = 1000
 	}
+	stop := "end_turn"
+	var asked struct {
+		MaxTokens int `json:"max_tokens"`
+	}
+	if isSummary && json.Unmarshal(b, &asked) == nil && asked.MaxTokens < f.summaryTokens {
+		stop = "max_tokens"
+	}
 	fmt.Fprintf(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5,\"cache_read_input_tokens\":%d,\"output_tokens\":1}}}\n\n", ctx)
 	fmt.Fprintf(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":%q}}\n\n", text)
-	fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":20}}\n\n")
+	fmt.Fprintf(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":%q},\"usage\":{\"output_tokens\":20}}\n\n", stop)
 	fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
 }
 
