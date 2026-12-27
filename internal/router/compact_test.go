@@ -168,6 +168,7 @@ type fakeAnthropic struct {
 	// token to a byte.
 	maxBytes      int
 	summaryTokens int
+	onTurn        func(w http.ResponseWriter, r *http.Request) bool
 }
 
 func (f *fakeAnthropic) handler(w http.ResponseWriter, r *http.Request) {
@@ -187,8 +188,12 @@ func (f *fakeAnthropic) handler(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: %d tokens > %d maximum"}}`, len(b), f.maxBytes)
 		return
 	}
+	onTurn := f.onTurn
 	reject := f.rejectMidTurn && !isSummary && strings.Contains(string(b), "THE GIST") && strings.Contains(string(b), `"signature":"s3"`)
 	f.mu.Unlock()
+	if onTurn != nil && !isSummary && onTurn(w, r) {
+		return
+	}
 	if reject {
 		w.Header().Set("content-type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)

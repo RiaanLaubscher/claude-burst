@@ -408,6 +408,8 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		s.refuseUnmasked(w, r, unread)
 		return
 	}
+	r, answered := withTurnAnswer(r)
+	defer answered()
 	body, r = s.applyCompaction(r, body)
 	// A thread with a compaction to make is asked for its history.
 	if compactInfoFrom(r.Context()).replay != "" {

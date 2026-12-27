@@ -452,6 +452,7 @@ func (s *Server) forward(w http.ResponseWriter, in *http.Request, body []byte, s
 		if fd != nil {
 			fd.OnSuccess()
 		}
+		resp.Body = noteTurnAnswer(in.Context(), resp.Body)
 		var tok tokenUsage
 		// broke: the reply started and did not finish. cut: the client has
 		// been told nothing of that yet, so its connection must say it.
