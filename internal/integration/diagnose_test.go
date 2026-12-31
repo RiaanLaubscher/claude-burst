@@ -169,3 +169,32 @@ func TestDiagnoseChecksClaudeDesktopsCABundle(t *testing.T) {
 		t.Fatalf("trusted:\n%s", out)
 	}
 }
+
+func TestDiagnoseReportRedactsCredentialsInURLs(t *testing.T) {
+	home, run := diagnoseHome(t)
+	writeJSON(t, filepath.Join(home, ".claude", "settings.json"), map[string]any{"env": map[string]any{
+		"HTTPS_PROXY":        "http://alice:S3cretPass@proxy.example:8080",
+		"HTTP_PROXY":         "http://bob:half@OtherHalf@proxy.example:3128",
+		"ANTHROPIC_BASE_URL": "https://loneCred9@gateway.example/v1",
+		"ALL_PROXY":          "http://proxy.example:8080/path/a@b",
+	}})
+	must(t, os.WriteFile(filepath.Join(home, ".config", "claude-burst", "config.json"),
+		[]byte(`{"listen":"127.0.0.1:7777","codex":{"listen":"off"},"secondary":{"base_url":"https://carol:chkPass9@secondary.example/v1"}}`), 0o600))
+	run()
+	reports, _ := filepath.Glob(filepath.Join(home, "burst-diagnose-*.txt"))
+	if len(reports) != 1 {
+		t.Fatalf("reports: %v", reports)
+	}
+	report := readFile(reports[0])
+	for _, secret := range []string{"alice", "S3cretPass", "OtherHalf", "loneCred9", "chkPass9"} {
+		if strings.Contains(report, secret) {
+			t.Errorf("%q is in the report", secret)
+		}
+	}
+	contains(t, "report", report,
+		"the secondary is reachable (https://REDACTED@secondary.example/v1)",
+		"HTTPS_PROXY = http://REDACTED@proxy.example:8080",
+		"HTTP_PROXY = http://REDACTED@proxy.example:3128",
+		"ANTHROPIC_BASE_URL = https://REDACTED@gateway.example/v1",
+		"ALL_PROXY = http://proxy.example:8080/path/a@b")
+}
