@@ -132,8 +132,13 @@ trim() {
 # one writer per checkout at a time: closing Ghostty ends every tab's session at once
 gitdir=$(git -C "$root" rev-parse --absolute-git-dir) || { say "FAILED $root: not a git checkout"; exit 1; }
 lock="$gitdir/handover.lock"
-for _ in $(seq 1 600); do mkdir "$lock" 2>/dev/null && break; sleep 1; done
-[[ -d "$lock" ]] || { say "FAILED $root: gave up waiting for $lock"; exit 1; }
+got=0
+for _ in $(seq 1 3600); do
+  mkdir "$lock" 2>/dev/null && { got=1; break; }
+  [[ -n "$(find "$lock" -maxdepth 0 -mmin +20 2>/dev/null)" ]] && rmdir "$lock" 2>/dev/null
+  sleep 1
+done
+(( got )) || { say "FAILED $root: gave up waiting for $lock"; exit 1; }
 trap 'rmdir "$lock" 2>/dev/null' EXIT
 
 now=$(date '+%Y-%m-%d %H:%M')
