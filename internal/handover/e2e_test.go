@@ -637,3 +637,56 @@ func TestAFailedTrimLosesNothing(t *testing.T) {
 		t.Fatalf("temp files left behind: %v", left)
 	}
 }
+
+func TestHandoverWaiterDoesNotRunWithoutTheLock(t *testing.T) {
+	r := newRig(t)
+	lock := filepath.Join(r.repo, ".git", "handover.lock")
+	if err := os.Mkdir(lock, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stubs := t.TempDir()
+	for name, body := range map[string]string{"seq": "#!/bin/sh\necho 1\necho 2\n", "sleep": "#!/bin/sh\nexit 0\n"} {
+		if err := os.WriteFile(filepath.Join(stubs, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := ""
+	for _, kv := range r.env {
+		if v, ok := strings.CutPrefix(kv, "PATH="); ok {
+			path = v
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, r.script("write.sh"), "sess-1", r.repo, r.root)
+	cmd.Env = append(append([]string{}, r.env...), "PATH="+stubs+":"+path)
+	cmd.WaitDelay = time.Second
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "gave up waiting") {
+		t.Fatalf("a writer that never got the lock must give up: %v\n%s", err, out)
+	}
+	if r.calls_() != "" {
+		t.Fatalf("the writer ran without the lock:\n%s", r.calls_())
+	}
+	if _, err := os.Stat(lock); err != nil {
+		t.Fatalf("another writer's lock was removed: %v", err)
+	}
+}
+
+func TestHandoverTakesOverAStaleLock(t *testing.T) {
+	r := newRig(t)
+	lock := filepath.Join(r.repo, ".git", "handover.lock")
+	if err := os.Mkdir(lock, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-30 * time.Minute)
+	if err := os.Chtimes(lock, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if log := r.writeNow(); !strings.Contains(log, "committed") {
+		t.Fatalf("a lock left by a writer that died must not block handovers:\n%s", log)
+	}
+	if _, err := os.Stat(lock); !os.IsNotExist(err) {
+		t.Fatal("the lock must be released")
+	}
+}

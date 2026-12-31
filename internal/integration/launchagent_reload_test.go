@@ -279,3 +279,52 @@ func TestInstallProxyUsesTheReloadHelperBeforeEnable(t *testing.T) {
 		t.Fatal("a failed reload must exit before enable")
 	}
 }
+
+func TestPeerLogRestartUsesTheReloadHelper(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("launchd is macOS-only")
+	}
+	for name, tc := range map[string]struct {
+		held, bootfails int
+		ok              bool
+	}{
+		"waits for the drain": {held: 3, ok: true},
+		"launchd refuses":     {bootfails: 99},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			bin := filepath.Join(home, "bin")
+			agents := filepath.Join(home, "Library", "LaunchAgents")
+			for _, d := range []string{bin, agents} {
+				must(t, os.MkdirAll(d, 0o755))
+			}
+			must(t, os.WriteFile(filepath.Join(agents, "ninja.andrewbaker.claude-burst.plist"),
+				[]byte(`<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict/></plist>`), 0o644))
+			for stub, body := range map[string]string{"launchctl": launchctlStub, "sleep": sleepStub, "curl": "#!/bin/sh\nexit 0\n"} {
+				must(t, os.WriteFile(filepath.Join(bin, stub), []byte(body), 0o755))
+			}
+			for state, n := range map[string]int{"held": tc.held, "bootfails": tc.bootfails} {
+				must(t, os.WriteFile(filepath.Join(home, state), []byte(strconv.Itoa(n)), 0o644))
+			}
+			cmd := exec.Command("zsh", "-f", filepath.Join(repoRoot(t), "scripts", "peer-log.sh"), "on")
+			cmd.Env = []string{"HOME=" + home, "ZDOTDIR=" + home, "STUB_DIR=" + home, "PATH=" + bin + ":/usr/bin:/bin"}
+			out, err := cmd.CombinedOutput()
+			calls := strings.Split(strings.TrimSpace(readFile(filepath.Join(home, "calls"))), "\n")
+			if count(calls, "launchctl bootout") != 1 {
+				t.Fatalf("stub launchctl was not the one called: %q\n%s", calls, out)
+			}
+			if (err == nil) != tc.ok {
+				t.Fatalf("err %v, want success %v\n%s", err, tc.ok, out)
+			}
+			if got := strings.Contains(string(out), "(restarted "); got != tc.ok {
+				t.Errorf("says restarted = %v, want %v\n%s", got, tc.ok, out)
+			}
+			if tc.ok {
+				joined := strings.Join(calls, "|")
+				if count(calls, "launchctl print") != 4 || count(calls, "launchctl bootstrap") != 1 || strings.Index(joined, "launchctl bootstrap") < strings.LastIndex(joined, "launchctl print") {
+					t.Errorf("bootstrap must wait for the old job to unload: %q", calls)
+				}
+			}
+		})
+	}
+}

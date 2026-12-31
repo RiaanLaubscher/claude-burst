@@ -253,3 +253,45 @@ func TestRepairSyncsOnlyToASignedRelease(t *testing.T) {
 		}
 	})
 }
+
+func TestDeployOnlyCommittedNamesTheRealCheckout(t *testing.T) {
+	r := newReinstallRig(t)
+	repo, err := filepath.EvalSymlinks(t.TempDir())
+	must(t, err)
+	deploy := filepath.Join(repo, "scripts", "deploy.sh")
+	must(t, os.MkdirAll(filepath.Dir(deploy), 0o755))
+	must(t, os.WriteFile(deploy, []byte("#!/bin/zsh\necho \"repo=$CLAUDE_BURST_REPO\"\n"), 0o755))
+	r.git(repo, "init", "-q", "-b", "main")
+	r.git(repo, "add", "-A")
+	r.git(repo, "commit", "-q", "-m", "stub")
+	must(t, os.WriteFile(deploy, []byte(readFile(filepath.Join(repoRoot(t), "scripts", "deploy.sh"))), 0o755))
+
+	out, err := r.run("zsh", deploy, "--only-committed")
+	if err != nil {
+		t.Fatalf("deploy.sh --only-committed: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "repo="+repo+"\n") {
+		t.Errorf("the worktree's deploy was not told the real checkout %s:\n%s", repo, out)
+	}
+}
+
+func TestDeployRecoveryCommandsNameTheRealCheckout(t *testing.T) {
+	src := readFile(filepath.Join(repoRoot(t), "scripts", "deploy.sh"))
+	i := strings.Index(src, "if [[ \"$TRANSPARENT\" -eq 1 ]]; then\n  if")
+	if i < 0 {
+		t.Fatal("deploy.sh no longer has the block this test runs")
+	}
+	for name, disabled := range map[string]string{"proxy was disabled": "1", "trust untouched": "0"} {
+		t.Run(name, func(t *testing.T) {
+			cmd := exec.Command("zsh", "-f", "-c", src[i:])
+			cmd.Env = []string{"HOME=" + t.TempDir(), "PATH=/usr/bin:/bin", "ROOT=/tmp/gone-worktree",
+				"CLAUDE_BURST_REPO=/real/checkout", "TRANSPARENT=1", "DISABLED_FOR_SWAP=" + disabled}
+			b, _ := cmd.CombinedOutput()
+			out := string(b)
+			contains(t, "deploy output", out, "sudo /real/checkout/scripts/transparent-root.sh remove")
+			if strings.Contains(out, "gone-worktree") {
+				t.Errorf("a recovery command names the deleted worktree:\n%s", out)
+			}
+		})
+	}
+}

@@ -40,6 +40,7 @@ redact() {
 import re, sys
 V = r"[^\s\"\x27,;]+"
 rules = [
+  (r"(://)[^/\s\"\x27]+@", r"\1REDACTED@"),
   (r"(sk-[A-Za-z0-9_-]{4})[A-Za-z0-9_-]+", r"\1...REDACTED"),
   (r"(?i)\b((?:bearer|basic)\s+)" + V, r"\1REDACTED"),
   (r"(?i)([\w-]*(?:api[_-]?key|token(?!s)|secret|password|passwd|cookie|authorization)[\w-]*[\"\x27]?\s*[:=]\s*[\"\x27]?)(?!REDACTED|(?i:bearer|basic)\s)" + V, r"\1REDACTED"),
@@ -234,7 +235,7 @@ fi
 
 {
 section "Checks: $SUMMARY"
-printf '%s' "$CHECKS"
+printf '%s' "$CHECKS" | redact
 
 section "When and where"
 date '+%Y-%m-%d %H:%M:%S %Z'

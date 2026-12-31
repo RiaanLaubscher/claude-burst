@@ -43,6 +43,7 @@ BACKUP_DIR="$HOME/.config/claude-burst/backups"
 KEY="CLAUDE_BURST_LOG_TLS_PEERS"
 
 [[ -f "$PLIST" ]] || { echo "no plist at $PLIST" >&2; exit 1; }
+source "$(dirname "$0")/launchagent-reload.sh"
 
 armed() {
   python3 - "$PLIST" "$KEY" <<'PY'
@@ -58,9 +59,7 @@ restart() {
   # Verified the hard way on 2026-09-08: the plist said armed, the plist WAS
   # armed, and `ps eww` on the running process showed the variable absent.
   # bootout + bootstrap makes launchd re-read the file.
-  launchctl bootout "gui/$UID/$LABEL" >/dev/null 2>&1
-  launchctl bootstrap "gui/$UID" "$PLIST" >/dev/null 2>&1
-  launchctl kickstart -k "gui/$UID/$LABEL" >/dev/null 2>&1
+  reload_launchagent "$LABEL" "$PLIST" || return 1
   # A gateway that has not finished binding answers nothing, and reporting
   # that as "armed" would be a diagnostic that quietly is not running.
   local i
@@ -97,7 +96,7 @@ else:
     d.pop("EnvironmentVariables", None)
 plistlib.dump(d, open(path, "wb"))
 PY
-    restart
+    restart || exit 1
     echo "peer attribution: $(armed)  (restarted $LABEL)"
     if [[ "$want" == "on" ]]; then
       # Proof it is actually running, not just configured. The banner is

@@ -60,3 +60,18 @@ burst_health_or_rollback() {
   echo "  Run scripts/diagnose.sh for what is; burst-off takes Burst out of the path meanwhile." >&2
   return 3
 }
+
+burst_enable_base_url() {
+  local target="$1" cfg="$2" label="$3" before
+  local limit="${CLAUDE_BURST_INSTALL_HEALTH_TIMEOUT:-30}"
+  if burst_wait_healthy "$limit"; then
+    before="$(cksum < "$cfg")"
+    "$target" enable || return 1
+    [[ "$(cksum < "$cfg")" == "$before" ]] && return 0
+    launchctl kickstart -k "gui/$UID/$label" >/dev/null 2>&1 || true
+    burst_wait_healthy "$limit" && return 0
+  fi
+  "$target" disable || true
+  echo "ERROR: the gateway did not answer within ${limit}s, so Claude Code is not pointed at it." >&2
+  return 1
+}
