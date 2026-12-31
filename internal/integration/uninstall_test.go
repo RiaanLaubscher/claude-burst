@@ -64,8 +64,8 @@ exit 0
 
 type uninstallRun struct {
 	*homeRig
-	sys, target string
-	env         []string
+	sys, target, root string
+	env               []string
 }
 
 // newUninstallRun puts the binary where install.sh expects it, the stubs on
@@ -78,7 +78,7 @@ func newUninstallRun(t *testing.T) *uninstallRun {
 	if _, err := exec.LookPath("zsh"); err != nil {
 		t.Skip("zsh not available")
 	}
-	u := &uninstallRun{homeRig: newHomeRig(t), sys: t.TempDir()}
+	u := &uninstallRun{homeRig: newHomeRig(t), sys: t.TempDir(), root: filepath.Join("..", "..")}
 	// A config.json for the uninstall to keep (or purge), and for the
 	// transparent-mode tests to edit.
 	must(t, os.WriteFile(filepath.Join(u.home, ".config", "claude-burst", "config.json"), []byte(`{"listen":"127.0.0.1:17777"}`+"\n"), 0o600))
@@ -149,7 +149,7 @@ func (u *uninstallRun) transparent() {
 func (u *uninstallRun) uninstall(args ...string) (out string, code int) {
 	u.t.Helper()
 	cmd := exec.Command("zsh", append([]string{"install.sh", "uninstall"}, args...)...)
-	cmd.Dir = filepath.Join("..", "..")
+	cmd.Dir = u.root
 	cmd.Env = u.env
 	b, err := cmd.CombinedOutput()
 	if ee, ok := err.(*exec.ExitError); ok {
@@ -397,5 +397,61 @@ func TestInstallScriptUninstallReportsWhatIsLeft(t *testing.T) {
 		"settings.json still mentions claude-burst", "claude-burst stats")
 	if strings.Contains(out, "Uninstalled Claude Burst") {
 		t.Errorf("success printed after a failure:\n%s", out)
+	}
+}
+
+func (u *uninstallRun) checkoutInShare() {
+	t := u.t
+	src := filepath.Join(u.home, ".local", "share", "claude-burst", "src")
+	must(t, os.CopyFS(filepath.Join(src, "scripts"), os.DirFS(filepath.Join(repoRoot(t), "scripts"))))
+	must(t, os.WriteFile(filepath.Join(src, "install.sh"), []byte(readFile(filepath.Join(repoRoot(t), "install.sh"))), 0o755))
+	u.root = src
+}
+
+func TestInstallScriptUninstallFromACheckoutItRemoves(t *testing.T) {
+	for name, args := range map[string][]string{"keeping config": nil, "purge": {"--purge"}} {
+		t.Run(name, func(t *testing.T) {
+			u := newUninstallRun(t)
+			u.checkoutInShare()
+			cfgDir := filepath.Join(u.home, ".config", "claude-burst")
+
+			out, code := u.uninstall(args...)
+			if code != 0 {
+				t.Fatalf("uninstall failed (%d):\n%s", code, out)
+			}
+			contains(t, "uninstall output", out, "Uninstalled Claude Burst")
+			contains(t, "stub calls", u.calls(), "claude plugin marketplace remove burst", "defaults delete com.mitchellh.ghostty")
+			if _, err := os.Stat(filepath.Dir(u.root)); err == nil {
+				t.Errorf("%s should be gone", filepath.Dir(u.root))
+			}
+			if strings.Contains(out, "src/install.sh uninstall --purge") {
+				t.Errorf("the output names a script that is now deleted:\n%s", out)
+			}
+			if len(args) > 0 {
+				if _, err := os.Stat(cfgDir); err == nil {
+					t.Errorf("--purge must remove %s", cfgDir)
+				}
+				return
+			}
+			contains(t, "uninstall output", out, "rm -rf "+cfgDir)
+			contains(t, "audit", readFile(filepath.Join(cfgDir, "audit.jsonl")), "Script: install.sh uninstall")
+		})
+	}
+}
+
+func TestInstallScriptUninstallKeepsItsCheckoutWhileSomethingIsLeft(t *testing.T) {
+	u := newUninstallRun(t)
+	u.checkoutInShare()
+	m := u.settings()
+	m["statusLine"] = map[string]any{"type": "command", "command": "~/.local/bin/claude-burst stats"}
+	writeJSON(t, u.settingsPath(), m)
+
+	out, code := u.uninstall()
+	if code == 0 {
+		t.Fatalf("must fail while pieces remain:\n%s", out)
+	}
+	contains(t, "uninstall output", out, "UNINSTALL INCOMPLETE")
+	if _, err := os.Stat(filepath.Join(u.root, "install.sh")); err != nil {
+		t.Errorf("the checkout the fix commands name was deleted: %v\n%s", err, out)
 	}
 }

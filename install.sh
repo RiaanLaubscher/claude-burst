@@ -29,13 +29,14 @@ PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 INSTALL_DIR="$HOME/.local/bin"
 TARGET="$INSTALL_DIR/claude-burst"
 OFF_DIR="$HOME/.local/share/claude-burst"
+remove_off_dir=0
 
 # How this ended goes in the audit trail (the Audit tab), with the command
 # it was given (install or uninstall). Anything else is a usage error that
 # changed nothing and is not recorded.
 INSTALL_CMD="${1:-install}"
 case "$INSTALL_CMD" in install|uninstall)
-  trap 'rc=$?; if [ $rc -eq 0 ]; then sh "$ROOT/scripts/audit-add.sh" script info "Script: install.sh $INSTALL_CMD" "done" >/dev/null 2>&1; else sh "$ROOT/scripts/audit-add.sh" script error "Script: install.sh $INSTALL_CMD" "failed (exit $rc)" >/dev/null 2>&1; fi' EXIT ;;
+  trap 'rc=$?; if [ $rc -eq 0 ]; then sh "$ROOT/scripts/audit-add.sh" script info "Script: install.sh $INSTALL_CMD" "done" >/dev/null 2>&1; else sh "$ROOT/scripts/audit-add.sh" script error "Script: install.sh $INSTALL_CMD" "failed (exit $rc)" >/dev/null 2>&1; fi; if [ "$remove_off_dir" = 1 ]; then rm -rf "$OFF_DIR"; fi' EXIT ;;
 esac
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
@@ -282,7 +283,6 @@ uninstall() {
 
   # 4. The LaunchAgent and the binary.
   rm -f "$PLIST" "$TARGET" "$INSTALL_DIR/burst-off" "$INSTALL_DIR/burst-reinstall" "$INSTALL_DIR/burst-repair"
-  rm -rf "$OFF_DIR"
   zsh "$ROOT/scripts/update-mod.sh" uninstall
   appnap_restore_original
   if (( purge )); then
@@ -333,8 +333,10 @@ $(grep -n claude-burst "$SETTINGS" | sed 's/^/      /')
     echo >&2
     echo "UNINSTALL INCOMPLETE. Still in place:" >&2
     for a in "${left[@]}"; do echo "  - $a" >&2; done
+    [[ "$ROOT" == "${OFF_DIR:A}"/* ]] || remove_off_dir=1
     exit 1
   fi
+  remove_off_dir=1
 
   echo
   echo "Uninstalled Claude Burst. Checked: no /etc/hosts redirect, no pf anchor reference,"
@@ -349,7 +351,11 @@ $(grep -n claude-burst "$SETTINGS" | sed 's/^/      /')
     echo "Purged $CONFIG_DIR."
   else
     echo "Kept $CONFIG_DIR (config, state, metrics, backups) for a reinstall."
-    echo "To remove it too: $ROOT/install.sh uninstall --purge"
+    if [[ "$ROOT" == "${OFF_DIR:A}"/* ]]; then
+      echo "To remove it too: rm -rf ${(q-)CONFIG_DIR}"
+    else
+      echo "To remove it too: $ROOT/install.sh uninstall --purge"
+    fi
   fi
   # Named, not removed: other tools in ~/.local/bin (Claude Code's own
   # launcher among them) may be found through the same line.
