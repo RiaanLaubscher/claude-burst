@@ -4,6 +4,7 @@
 # restores ~/.config/claude-burst/config.json from the most recent snapshot,
 # and stops the gateway LaunchAgent. Safe to run any time, more
 # than once, or when the gateway was never enabled.
+if [ -z "${ZSH_VERSION:-}" ]; then exec /bin/zsh "$0" "$@"; fi
 set -uo pipefail
 
 BACKUP_DIR="${CLAUDE_BURST_BACKUP_DIR:-$HOME/.config/claude-burst/backups}"
@@ -12,12 +13,7 @@ SETTINGS="$HOME/.claude/settings.json"
 CONFIG="$HOME/.config/claude-burst/config.json"
 ROLLED_BACK_MARKER="${CLAUDE_BURST_ROLLED_BACK_MARKER:-$HOME/.config/claude-burst/rolled-back}"
 
-# Resolve this script's directory. Written the POSIX way rather than with zsh's
-# ${0:A:h}: these scripts are recovery tooling, and someone reaching for them in
-# an emergency will type `bash scripts/rollback.sh` as readily as `zsh`. Under
-# bash the zsh form expands to an unbound-variable error on line 2 and the
-# script does nothing at all -- a rollback that silently no-ops is worse than
-# one that refuses to run.
+# Resolve this script's directory.
 DIR="$(cd "$(dirname "$0")" && pwd)"
 
 # Not as root. This script asks for root itself, for the two steps that need

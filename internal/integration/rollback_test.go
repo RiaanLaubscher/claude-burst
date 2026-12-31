@@ -74,7 +74,7 @@ type rollbackRig struct {
 	t                *testing.T
 	home, stub, bin  string
 	libexec, script  string
-	env              []string
+	env, shell       []string
 	settings, config string
 }
 
@@ -97,6 +97,7 @@ func newRollbackRig(t *testing.T) *rollbackRig {
 		bin:     filepath.Join(dir, "bin"),
 		libexec: filepath.Join(dir, "libexec"),
 		script:  filepath.Join(repoRoot(t), "scripts", "rollback.sh"),
+		shell:   []string{"zsh", "-f"},
 	}
 	r.settings = filepath.Join(r.home, ".claude", "settings.json")
 	r.config = filepath.Join(r.home, ".config", "claude-burst", "config.json")
@@ -150,7 +151,7 @@ func (r *rollbackRig) run() (out string, calls string, code int) {
 		}
 	}
 
-	cmd := exec.Command("zsh", "-f", r.script)
+	cmd := exec.Command(r.shell[0], append(r.shell[1:], r.script)...)
 	cmd.Env = r.env
 	b, err := cmd.CombinedOutput()
 	if ee, ok := err.(*exec.ExitError); ok {
@@ -347,5 +348,21 @@ func TestRollbackRunsTheRootOwnedHelperAsRoot(t *testing.T) {
 	}
 	if strings.Contains(out, "is not a root-owned copy") {
 		t.Fatalf("warned about a root-owned copy:\n%s", out)
+	}
+}
+
+func TestRollbackStartedWithBashRemovesBurstsRouting(t *testing.T) {
+	r := newRollbackRig(t)
+	r.shell = []string{"/bin/bash"}
+	writeJSON(t, r.settings, map[string]any{"env": map[string]any{"ANTHROPIC_BASE_URL": "http://127.0.0.1:7777"}})
+	out, _, code := r.run()
+	if code != 0 {
+		t.Fatalf("rollback exit %d:\n%s", code, out)
+	}
+	if strings.Contains(readFile(r.settings), "127.0.0.1:7777") {
+		t.Errorf("Burst's ANTHROPIC_BASE_URL was left:\n%s\n%s", readFile(r.settings), out)
+	}
+	if strings.Contains(out, "bad substitution") {
+		t.Errorf("a zsh expansion was run by bash:\n%s", out)
 	}
 }
