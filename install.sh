@@ -488,12 +488,6 @@ install() {
 
   local intercept_mode
   intercept_mode="$(choose_intercept_mode "$cfgjson")"
-  # Transparent mode is enabled by install-proxy.sh below, once the gateway is
-  # up: it backs up, starts the gateway in that mode, then redirects.
-  if [[ "$intercept_mode" != transparent ]]; then
-    "$TARGET" enable
-  fi
-
   apply_keep_awake
 
   mkdir -p "$HOME/Library/LaunchAgents"
@@ -537,7 +531,11 @@ PLIST
   done
   local tries=0
   until launchctl bootstrap "gui/$UID" "$PLIST" 2>/dev/null; do
-    (( ++tries >= 10 )) && { echo "ERROR: launchctl bootstrap gui/$UID $PLIST keeps failing; run it by hand to see why" >&2; exit 1; }
+    (( ++tries >= 10 )) && {
+      [[ "$intercept_mode" == transparent ]] || "$TARGET" disable || true
+      echo "ERROR: launchctl bootstrap gui/$UID $PLIST keeps failing; run it by hand to see why" >&2
+      exit 1
+    }
     sleep 2
   done
   launchctl kickstart -k "gui/$UID/$LABEL"
@@ -553,8 +551,15 @@ PLIST
   case "$health_rc" in
     0) ;;
     2) echo "install.sh FAILED: the new build did not start. The previous one is running again." >&2; exit 1 ;;
-    *) echo "install.sh FAILED: the gateway is not answering." >&2; exit 1 ;;
+    *) [[ "$intercept_mode" == transparent ]] || "$TARGET" disable || true
+       echo "install.sh FAILED: the gateway is not answering." >&2; exit 1 ;;
   esac
+
+  # Transparent mode is enabled by install-proxy.sh below, once the gateway is
+  # up: it backs up, starts the gateway in that mode, then redirects.
+  if [[ "$intercept_mode" != transparent ]]; then
+    burst_enable_base_url "$TARGET" "$cfgjson" "$LABEL" || { echo "install.sh FAILED: the gateway is not answering." >&2; exit 1; }
+  fi
 
   # The gateway watchdog restarts a gateway that died or hung; nothing else
   # does, and the dashboard showed it unarmed after every fresh install
@@ -583,8 +588,8 @@ PLIST
       echo "Retry transparent later: claude-burst configure --intercept-mode transparent && $ROOT/scripts/install-proxy.sh" >&2
       echo "  (or the dashboard: Install, transparent proxy)" >&2
       "$TARGET" configure --intercept-mode base-url
-      "$TARGET" enable
       launchctl kickstart -k "gui/$UID/$LABEL"
+      burst_enable_base_url "$TARGET" "$cfgjson" "$LABEL" || { echo "install.sh FAILED: the gateway is not answering." >&2; exit 1; }
     fi
   fi
 

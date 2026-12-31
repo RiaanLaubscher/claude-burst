@@ -111,3 +111,103 @@ func TestInstallScriptRunsTheHealthCheck(t *testing.T) {
 		t.Error("a gateway that does not answer must fail the install")
 	}
 }
+
+func TestInstallEnablesBaseURLOnlyOnAHealthyGateway(t *testing.T) {
+	tests := map[string]struct {
+		healthy, adopts bool
+		diesOnRestart   bool
+		rc              int
+		calls           []string
+	}{
+		"healthy":                        {healthy: true, calls: []string{"enable"}},
+		"adopts a gateway and restarts":  {healthy: true, adopts: true, calls: []string{"enable", "kickstart"}},
+		"not answering":                  {rc: 1, calls: []string{"disable"}},
+		"dies on the restart after that": {healthy: true, adopts: true, diesOnRestart: true, rc: 1, calls: []string{"enable", "kickstart", "disable"}},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			bin := filepath.Join(home, "bin")
+			must(t, os.MkdirAll(bin, 0o700))
+			calls, up, cfg := filepath.Join(home, "calls"), filepath.Join(home, "up"), filepath.Join(home, "config.json")
+			must(t, os.WriteFile(cfg, []byte("{}"), 0o600))
+			if tc.healthy {
+				must(t, os.WriteFile(up, nil, 0o600))
+			}
+			launchctl := "#!/bin/sh\necho \"$1\" >> " + calls + "\n"
+			if tc.diesOnRestart {
+				launchctl += "rm -f " + up + "\n"
+			}
+			must(t, os.WriteFile(filepath.Join(bin, "launchctl"), []byte(launchctl), 0o755))
+			target := "#!/bin/sh\necho \"$1\" >> " + calls + "\n"
+			if tc.adopts {
+				target += "[ \"$1\" = enable ] && echo adopted >> " + cfg + "\nexit 0\n"
+			}
+			must(t, os.WriteFile(filepath.Join(bin, "claude-burst"), []byte(target), 0o755))
+			script := `
+set -euo pipefail
+source "` + filepath.Join(repoRoot(t), "scripts", "install-health.sh") + `"
+gateway_healthy() { [[ -f "` + up + `" ]]; }
+burst_enable_base_url "` + filepath.Join(bin, "claude-burst") + `" "` + cfg + `" test.label
+`
+			cmd := exec.Command("/bin/zsh", "-f", "-c", script)
+			cmd.Env = []string{"HOME=" + home, "PATH=" + bin + ":/usr/bin:/bin",
+				"CLAUDE_BURST_INSTALL_HEALTH_TIMEOUT=2", "CLAUDE_BURST_INSTALL_HEALTH_SLEEP=0"}
+			out, err := cmd.CombinedOutput()
+			rc := 0
+			if ee, ok := err.(*exec.ExitError); ok {
+				rc = ee.ExitCode()
+			} else if err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			got := strings.Fields(readFile(calls))
+			if rc != tc.rc || strings.Join(got, " ") != strings.Join(tc.calls, " ") {
+				t.Fatalf("rc %d calls %q, want rc %d calls %q\n%s", rc, got, tc.rc, tc.calls, out)
+			}
+		})
+	}
+}
+
+func TestInstallScriptDoesNotEnableBeforeTheHealthCheck(t *testing.T) {
+	s := readFile(filepath.Join(repoRoot(t), "install.sh"))
+	if strings.Contains(s, `"$TARGET" enable`) {
+		t.Error("install.sh enables without burst_enable_base_url's health check")
+	}
+	check := strings.Index(s, "burst_health_or_rollback ")
+	first := strings.Index(s, "burst_enable_base_url ")
+	if check < 0 || first < check {
+		t.Fatalf("Claude Code must be pointed at the gateway only after the health check (check %d, enable %d)", check, first)
+	}
+}
+
+func TestInstallScriptTakesClaudeCodeOffAGatewayThatDoesNotAnswer(t *testing.T) {
+	s := readFile(filepath.Join(repoRoot(t), "install.sh"))
+	i := strings.Index(s, `  case "$health_rc" in`)
+	j := strings.Index(s[i:], "esac")
+	if i < 0 || j < 0 {
+		t.Fatal("install.sh no longer has the case on health_rc")
+	}
+	for name, tc := range map[string]struct {
+		rc, mode string
+		disables bool
+	}{
+		"base-url":                      {rc: "3", mode: "base-url", disables: true},
+		"base-url first install":        {rc: "1", mode: "base-url", disables: true},
+		"previous binary answers again": {rc: "2", mode: "base-url"},
+		"transparent":                   {rc: "3", mode: "transparent"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls := filepath.Join(t.TempDir(), "calls")
+			target := filepath.Join(t.TempDir(), "claude-burst")
+			must(t, os.WriteFile(target, []byte("#!/bin/sh\necho \"$1\" >> "+calls+"\n"), 0o755))
+			script := "set -euo pipefail\nTARGET=" + target + " health_rc=" + tc.rc + " intercept_mode=" + tc.mode + "\n" + s[i:i+j+4]
+			out, err := exec.Command("/bin/zsh", "-f", "-c", script).CombinedOutput()
+			if err == nil {
+				t.Fatalf("a failed health check must fail the install:\n%s", out)
+			}
+			if got := strings.TrimSpace(readFile(calls)) == "disable"; got != tc.disables {
+				t.Errorf("disabled = %v, want %v\n%s", got, tc.disables, out)
+			}
+		})
+	}
+}
